@@ -142,13 +142,13 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
           '注册时 Cloudflare 会往你邮箱发验证链接，点一下就好；'
           '注册完切回这里，回复「注册好了」。',
         );
-        // TODO(下一阶段): url_launcher 打开注册页并陪跑切回检测。
+      // TODO(下一阶段): url_launcher 打开注册页并陪跑切回检测。
       case _Step.register:
         _step = _Step.token;
         _say('账号有了。下一步是授权：我会打开一个权限已经填好的页面，');
         _say('你只需点「继续」→「创建令牌」，把生成的令牌复制回来粘贴给我。');
         _say('令牌只存在你手机里，我不会把它发给任何人。粘贴好发给我就行。');
-        // TODO(下一阶段): 打开令牌模板链接，校验粘贴的令牌与账号。
+      // TODO(下一阶段): 打开令牌模板链接，校验粘贴的令牌与账号。
       case _Step.token:
         _step = _Step.deploying;
         _busy = true;
@@ -176,9 +176,9 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
         foregroundColor: Colors.white,
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const HomePage()),
-            ),
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => const HomePage())),
             child: const Text('高级模式', style: TextStyle(color: Colors.white)),
           ),
         ],
@@ -193,8 +193,9 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
               itemBuilder: (_, i) {
                 final m = _messages[i];
                 return Align(
-                  alignment:
-                      m.fromUser ? Alignment.centerRight : Alignment.centerLeft,
+                  alignment: m.fromUser
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
                   child: Container(
                     margin: const EdgeInsets.symmetric(vertical: 4),
                     padding: const EdgeInsets.symmetric(
