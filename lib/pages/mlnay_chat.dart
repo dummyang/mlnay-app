@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/widgets.dart';
 
 import 'home.dart';
 
@@ -45,14 +46,16 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
   @override
   void initState() {
     super.initState();
-    _say('你好，我是没来呢。');
-    _say(
-      '本 App 仅用于学习和研究，专治鸡生蛋、蛋生鸡：'
-      '没通道就注册不了，注册不了就没有通道——这事交给我，'
-      '我陪你一步步联通海外。成果用的是你自己的邮箱、'
-      '你自己的 Cloudflare 账号，谁也拿不走。',
-    );
-    _say('准备好了就回复「开始」，我先看看你的网络能不能连上 Cloudflare。');
+    _messages.addAll(const [
+      _Msg('你好，我是没来呢。'),
+      _Msg(
+        '本 App 仅用于学习和研究，专治鸡生蛋、蛋生鸡：'
+        '没通道就注册不了，注册不了就没有通道——这事交给我，'
+        '我陪你一步步联通海外。成果用的是你自己的邮箱、'
+        '你自己的 Cloudflare 账号，谁也拿不走。',
+      ),
+      _Msg('准备好了就回复「开始」，我先看看你的网络能不能连上 Cloudflare。'),
+    ]);
   }
 
   @override
@@ -170,19 +173,13 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
   Widget build(BuildContext context) {
     final done = _step == _Step.done;
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('没来呢'),
-        backgroundColor: _brand,
-        foregroundColor: Colors.white,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(
-              context,
-            ).push(MaterialPageRoute<void>(builder: (_) => const HomePage())),
-            child: const Text('高级模式', style: TextStyle(color: Colors.white)),
-          ),
-        ],
-      ),
+      title: '没来呢',
+      actions: [
+        TextButton(
+          onPressed: () => BaseNavigator.push(context, const HomePage()),
+          child: const Text('高级模式'),
+        ),
+      ],
       body: Column(
         children: [
           Expanded(
@@ -206,13 +203,15 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
                       maxWidth: MediaQuery.of(context).size.width * 0.8,
                     ),
                     decoration: BoxDecoration(
-                      color: m.fromUser ? _brand : Colors.grey.shade200,
+                      color: m.fromUser ? _brand : Color(0xFFEEEEEE),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: Text(
                       m.text,
                       style: TextStyle(
-                        color: m.fromUser ? Colors.white : Colors.black87,
+                        color: m.fromUser
+                            ? Color(0xFFFFFFFF)
+                            : Color(0xDD000000),
                         height: 1.45,
                       ),
                     ),
@@ -228,7 +227,6 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
                 width: double.infinity,
                 height: 72,
                 child: FilledButton(
-                  style: FilledButton.styleFrom(backgroundColor: _brand),
                   onPressed: () {
                     // TODO(下一阶段): 写入部署产出的订阅配置并启动内核。
                     _say('（骨架阶段：真实启动在下一阶段接入内核。）');
@@ -249,22 +247,14 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
                         enabled: !_busy,
                         decoration: InputDecoration(
                           hintText: _busy ? '稍等一下…' : '输入回复',
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
                         ),
                         onSubmitted: _handle,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    IconButton.filled(
-                      style: IconButton.styleFrom(backgroundColor: _brand),
+                    FilledButton(
                       onPressed: _busy ? null : () => _handle(_input.text),
-                      icon: const Icon(Icons.send),
+                      child: const Text('发送'),
                     ),
                   ],
                 ),
