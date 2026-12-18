@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -46,7 +45,7 @@ class MlnayChatPage extends StatefulWidget {
 
 class _MlnayChatPageState extends State<MlnayChatPage> {
   static const _brand = Color(0xFF365343);
-  static const _greyButton = Color(0xFF3A3A3C);
+  static const _grey = Color(0xFF3A3A3C);
   static const _prefsPrefix = 'mlnay.';
   static const _welcomeCopy = <(String, bool)>[
     ('其实，联通海外可以是免费的。', true),
@@ -288,7 +287,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: _greyButton,
+          color: _grey,
           borderRadius: BorderRadius.circular(999),
         ),
         child: Text(
@@ -394,7 +393,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
               width: 180,
               height: 180,
               decoration: BoxDecoration(
-                color: _running ? _brand : _greyButton,
+                color: _running ? _brand : _grey,
                 shape: BoxShape.circle,
               ),
               child: Center(
