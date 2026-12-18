@@ -4,9 +4,6 @@ part of '../action.dart';
 class ProfilesAction extends _$ProfilesAction {
   CoreController get _core => ref.read(coreHandlerProvider);
 
-  Future<String?> _validateProfile(String path, String key) =>
-      _core.validateProfile(path, key);
-
   @override
   void build() {}
 
@@ -45,15 +42,39 @@ class ProfilesAction extends _$ProfilesAction {
     await clearEffect(id);
     final currentProfileId = ref.read(currentProfileIdProvider);
     if (currentProfileId == id) {
-      ref.read(currentProfileIdProvider.notifier).value = ref
-          .read(profilesProvider)
-          .firstOrNull
-          ?.id;
+      final profiles = ref.read(profilesProvider);
+      if (profiles.isNotEmpty) {
+        final updateId = profiles.first.id;
+        ref.read(currentProfileIdProvider.notifier).value = updateId;
+      } else {
+        ref.read(currentProfileIdProvider.notifier).value = null;
+        unawaited(ref.read(setupActionProvider.notifier).setRunning(false));
+      }
     }
   }
 
   Future<String?> validateConfigWithData(List<int> data) async {
     return _core.validateConfigWithData(data);
+  }
+
+  Future<void> autoUpdateProfiles() async {
+    for (final id in [
+      for (final profile in ref.read(profilesProvider)) profile.id,
+    ]) {
+      final profile = ref.read(profilesProvider).getProfile(id);
+      if (profile == null || !profile.autoUpdate) continue;
+      final isNotNeedUpdate = profile.lastUpdateDate
+          ?.add(profile.autoUpdateDuration)
+          .isBeforeNow;
+      if (isNotNeedUpdate == false || profile.type != ProfileType.url) {
+        continue;
+      }
+      try {
+        await updateProfile(profile);
+      } catch (e) {
+        commonPrint.log(compactError(e), logLevel: LogLevel.warning);
+      }
+    }
   }
 
   void putProfile(Profile profile) {
@@ -122,106 +143,63 @@ class ProfilesAction extends _$ProfilesAction {
     );
   }
 
-  bool _updatingAll = false;
-
-  /// All start at once, so a save can end any one while the rest download.
   Future<void> updateProfiles() async {
-    if (_updatingAll) return;
-    _updatingAll = true;
-    final failures = <UpdatingMessage>[];
-    try {
-      await Future.wait([
-        for (final profile in ref.read(profilesProvider))
-          if (profile.type == ProfileType.url)
-            updateProfile(profile).catchError((Object e) {
-              failures.add(
-                UpdatingMessage(
-                  label: profile.realLabel,
-                  message: userFacingErrorMessage(e, currentAppLocalizations),
-                ),
-              );
-            }),
-      ]);
-    } finally {
-      _updatingAll = false;
-    }
-    dialogs.showFailures(failures);
-  }
-
-  Future<void> saveProfile(Profile profile) {
-    ref.read(profilesProvider.notifier).put(profile);
-    return updateProfile(profile);
-  }
-
-  /// A download under way for [profile] no longer lands on the saved config.
-  Future<void> saveContent(Profile profile, Uint8List bytes) async {
-    final keys = ref.read(updatingKeysProvider.notifier);
-    final saved = await profile.saveFile(
-      bytes,
-      validate: _validateProfile,
-      onWrite: () => keys.stopKeys([profile.updatingKey]),
-    );
-    putProfile(saved);
-  }
-
-  Future<void> restoreFile(Profile profile) async {
-    if (profile.type == ProfileType.url) {
-      await _refresh(profile, ifMissing: true);
+    for (final id in [
+      for (final profile in ref.read(profilesProvider)) profile.id,
+    ]) {
+      final profile = ref.read(profilesProvider).getProfile(id);
+      if (profile == null || profile.type != ProfileType.url) continue;
+      await updateProfile(profile, showLoading: true);
     }
   }
 
-  /// Null, nothing written, once [profile] is gone or reads from another URL.
-  Future<Profile?> _refresh(Profile profile, {bool ifMissing = false}) async {
-    final keys = ref.read(updatingKeysProvider.notifier);
-    final operation = keys.start(profile.updatingKey);
-    bool isCurrent() =>
-        ref.read(profilesProvider).getProfile(profile.id)?.url == profile.url &&
-        keys.isActive(profile.updatingKey, operation);
+  Future<void> updateProfile(
+    Profile profile, {
+    bool showLoading = false,
+  }) async {
+    final operation = showLoading
+        ? ref.read(updatingKeysProvider.notifier).start(profile.updatingKey)
+        : null;
     try {
-      if (ifMissing && await (await profile.file).exists()) return null;
-      if (!isCurrent()) return null;
-      final updated = await profile.refresh(
-        validate: _validateProfile,
-        accept: isCurrent,
+      ref.read(profilesProvider.notifier).put(profile);
+      final updated = await profile.update(
+        validate: (path, key) => _core.validateProfile(path, key),
       );
+      // The download can take minutes; edits and deletes made meanwhile win.
       final latest = ref.read(profilesProvider).getProfile(profile.id);
       if (latest == null) {
         await clearEffect(profile.id);
-        return null;
+        return;
       }
-      if (updated == null) return null;
-      final saved = latest.copyWith(
+      final newProfile = latest.copyWith(
         label: latest.label.takeFirstValid([updated.label]),
         subscriptionInfo: updated.subscriptionInfo,
         lastUpdateDate: updated.lastUpdateDate,
       );
-      ref.read(profilesProvider.notifier).put(saved);
-      return saved;
+      ref.read(profilesProvider.notifier).put(newProfile);
+      if (profile.id == ref.read(currentProfileIdProvider)) {
+        ref
+            .read(setupActionProvider.notifier)
+            .applyProfileDebounce(silence: true);
+      } else {
+        final label = ref
+            .read(profilesProvider.notifier)
+            .labeled(newProfile)
+            .realLabel;
+        unawaited(
+          ref.read(clashProvidersActionProvider.notifier).applyIfReferenced(
+            ProviderKind.proxy,
+            {label},
+            force: true,
+          ),
+        );
+      }
     } finally {
-      keys.stop(profile.updatingKey, operation);
-    }
-  }
-
-  /// [ifMissing] leaves a profile alone that has its config by now.
-  Future<void> updateProfile(Profile profile, {bool ifMissing = false}) async {
-    final newProfile = await _refresh(profile, ifMissing: ifMissing);
-    if (newProfile == null) return;
-    if (profile.id == ref.read(currentProfileIdProvider)) {
-      ref
-          .read(setupActionProvider.notifier)
-          .applyProfileDebounce(silence: true);
-    } else {
-      final label = ref
-          .read(profilesProvider.notifier)
-          .labeled(newProfile)
-          .realLabel;
-      unawaited(
-        ref.read(clashProvidersActionProvider.notifier).applyIfReferenced(
-          ProviderKind.proxy,
-          {label},
-          force: true,
-        ),
-      );
+      if (operation != null) {
+        ref
+            .read(updatingKeysProvider.notifier)
+            .stop(profile.updatingKey, operation);
+      }
     }
   }
 
@@ -235,7 +213,10 @@ class ProfilesAction extends _$ProfilesAction {
       tag: LoadingTag.profiles,
       () => _withAgeSecretKey(
         Profile.normal(label: platformFile.name),
-        (profile) => profile.saveFile(bytes, validate: _validateProfile),
+        (profile) => profile.saveFile(
+          bytes,
+          validate: (path, key) => _core.validateProfile(path, key),
+        ),
       ),
       title: currentAppLocalizations.addProfile,
     );
@@ -269,9 +250,6 @@ class ProfilesAction extends _$ProfilesAction {
       database.proxyGroupsDao.names(except: profileId).get(),
     ).wait;
     final CustomImportApp app = (
-      capabilities: ref.read(coreCapabilitiesStateProvider),
-      ruleBaseTargets: ref.read(ruleBaseTargetsProvider),
-      providerNames: ref.read(appProviderNamesProvider(.proxy)),
       profileLabels: {
         for (final profile in profiles) ...[profile.label, profile.realLabel],
       },
@@ -292,109 +270,91 @@ class ProfilesAction extends _$ProfilesAction {
       proxies: [for (final proxy in proxies) proxy.definition],
       groupNames: groupNames.toSet(),
     );
-    final l = currentAppLocalizations;
     try {
-      final config = await compute(readCustomProfileImport, (
-        bytes: bytes,
-        app: app,
-      ));
-      if (config.proxyGroups.isEmpty &&
-          config.rules.isEmpty &&
-          config.proxies.isEmpty &&
-          config.proxyProviders.isEmpty &&
-          config.ruleProviders.isEmpty) {
-        final n = config.skipped;
-        throw MessageException(
-          n == 0 ? l.importConfigInvalid : l.customImportSkipped(n),
-        );
-      }
-      return config;
+      return await compute(readCustomProfileImport, (bytes: bytes, app: app));
     } on CustomImportException catch (error) {
-      final item = error.item;
+      final appLocalizations = currentAppLocalizations;
       throw MessageException(switch (error.issue) {
-        CustomImportIssue.unreadable => l.importConfigInvalid,
-        CustomImportIssue.ruleType => l.failedItem(item, l.ruleTextInvalid),
-        CustomImportIssue.entry => l.failedItem(item, error.detail),
-        CustomImportIssue.proxy => l.invalidProxy(item),
-        CustomImportIssue.provider => l.invalidProxyProvider(item),
+        CustomImportIssue.unreadable => appLocalizations.importConfigInvalid,
+        CustomImportIssue.ruleType => appLocalizations.failedItem(
+          error.item,
+          appLocalizations.ruleTextInvalid,
+        ),
+        CustomImportIssue.entry => appLocalizations.failedItem(
+          error.item,
+          error.detail,
+        ),
       });
     }
   }
 
-  /// [config] replaces what [profileId] holds. A provider with a URL shows at
-  /// once and downloads in turn; the future completes once all have loaded.
+  /// [config] replaces what [profileId] holds. The providers it adds are saved
+  /// before the groups and rules naming them, and loaded afterwards; the
+  /// future completes once they have loaded.
   Future<void> importCustomProfile(int profileId, CustomProfileImport config) {
     final profiles = ref.read(profilesProvider.notifier);
     final clashProviders = ref.read(clashProvidersProvider.notifier);
-    final creating = TaskPool(maxConcurrentImports);
-    final loads = <Future<void> Function()>[];
-    // Made now, not behind the downloads; [loads] only reports how it went.
-    void create(Future<void> Function() work) {
-      final created = creating.run(work)..ignore();
-      loads.add(() => created);
-    }
-
+    final loads = <({String label, Future<void> Function() load})>[];
     for (final (:label, :url, :ageSecretKey, :content)
         in config.proxyProviders) {
       final profile = Profile.normal(
         label: label,
         url: url,
       ).copyWith(ageSecretKey: ageSecretKey);
-      if (url.isEmpty) {
-        create(
-          () async => profiles.put(
-            await profile.saveFile(
-              utf8.encode(content),
-              validate: _validateProfile,
-            ),
-          ),
-        );
-      } else {
-        profiles.put(profile);
-        loads.add(() => updateProfile(profile, ifMissing: true));
-      }
+      profiles.put(profile);
+      loads.add((
+        label: label,
+        load: url.isNotEmpty
+            ? () => updateProfile(profile, showLoading: true)
+            : () async => profiles.put(
+                await profile.saveFile(
+                  utf8.encode(content),
+                  validate: (path, key) => _core.validateProfile(path, key),
+                ),
+              ),
+      ));
     }
     for (final (:label, :url, ageSecretKey: _, :content)
         in config.ruleProviders) {
       final provider = ClashProvider.create(label: label, url: url);
-      if (url.isEmpty) {
-        create(
-          () => ref
-              .read(clashProvidersActionProvider.notifier)
-              .putProvider(provider, content: utf8.encode(content)),
-        );
-      } else {
-        clashProviders.put(provider);
-        loads.add(
-          () => ref
-              .read(resourcesActionProvider.notifier)
-              .updateRuleProvider(provider),
-        );
-      }
+      clashProviders.put(provider);
+      loads.add((
+        label: label,
+        load: url.isNotEmpty
+            ? () => ref
+                  .read(resourcesActionProvider.notifier)
+                  .updateRuleProvider(provider)
+            : () => ref
+                  .read(clashProvidersActionProvider.notifier)
+                  .putProvider(provider, content: utf8.encode(content)),
+      ));
     }
     final customProxies = ref.read(customProxiesProvider.notifier);
     customProxies.putAll([
       for (final definition in config.proxies)
         CustomProxy.fromDefinition(definition),
     ]);
+    final proxyIds = {
+      for (final proxy in customProxies.value) proxy.name: proxy.id,
+    };
     ref.read(proxyGroupsProvider(profileId).notifier).setAll([
       for (final group in config.proxyGroups) group.copyWith(id: snowflake.id),
     ]);
     ref.read(profileRulesProvider(profileId).notifier).setAll([
       for (final rule in config.rules) rule.copyWith(id: snowflake.id),
     ]);
-    ref.read(proxyDialersProvider(profileId).notifier).setAll(const {});
+    ref.read(proxyDialersProvider(profileId).notifier).setAll({
+      for (final MapEntry(:key, :value) in config.dialers.entries)
+        ?proxyIds[key]: value,
+    });
     profiles.updateProfile(
       profileId,
-      (profile) => profile.copyWith(
-        overrides: config.overrides.copyWith(
-          tailscaleDialerProxy: profile.overrides.tailscaleDialerProxy,
-        ),
-      ),
+      (profile) => profile.copyWith(overrides: config.overrides),
     );
     return globalState.batchRun(
       loads,
-      (load) => load(),
+      (item) => item.load(),
+      label: (item) => item.label,
       concurrency: maxConcurrentImports,
       tag: null,
     );
@@ -452,13 +412,17 @@ class ProfilesAction extends _$ProfilesAction {
             ? _download(item.profile)
             : _fromShareLinks(item.profile, item.shareLinks)),
       ),
+      label: (item) => item.shareLinks.firstOrNull ?? item.profile.url,
       concurrency: maxConcurrentImports,
       tag: LoadingTag.profiles,
     );
   }
 
-  Future<Profile> _download(Profile profile) =>
-      profile.update(validate: _validateProfile);
+  Future<Profile> _download(Profile profile) {
+    return profile.update(
+      validate: (path, key) => _core.validateProfile(path, key),
+    );
+  }
 
   Future<Profile> _withAgeSecretKey(
     Profile profile,
@@ -520,7 +484,7 @@ class ProfilesAction extends _$ProfilesAction {
       await profileFile.safeDelete(recursive: true);
     }
     try {
-      await _core.api.clearEffect(profileId);
+      await _core.clearEffect(profileId);
     } catch (error) {
       commonPrint.log(
         'clearEffect($profileId) failed: $error',

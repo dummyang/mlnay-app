@@ -8,7 +8,6 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'core_session_builder.dart';
 import 'detail_tabs.dart';
 import 'mitm_exchanges.dart';
 import 'tracker_detail_parts.dart';
@@ -123,7 +122,7 @@ class _ProxyNodeHop extends ConsumerWidget {
 
 const _infoColumnsMinWidth = 760.0;
 
-class TrackerInfoDetailView extends StatelessWidget {
+class TrackerInfoDetailView extends ConsumerWidget {
   final TrackerInfo trackerInfo;
   final bool opensRequests;
   final Widget? header;
@@ -156,7 +155,8 @@ class TrackerInfoDetailView extends StatelessWidget {
           TrackerPathSection(trackerInfo: trackerInfo, atTop: failure == null),
           ListHeader(title: appLocalizations.traffic),
           TrackerTrafficSummary(trackerInfo: trackerInfo),
-          MitmHostSection(metadata: trackerInfo.metadata, last: columns),
+          if (rsFeature)
+            MitmHostSection(metadata: trackerInfo.metadata, last: columns),
         ];
         final address = _buildAddress(
           context,
@@ -255,18 +255,17 @@ class TrackerInfoDetailView extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => CoreSessionBuilder(builder: _build);
-
-  Widget _build(BuildContext context, WidgetRef ref, bool ended) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
     final capturing =
+        rsFeature &&
         trackerInfo.metadata.mitm &&
         ref.watch(
           patchClashConfigProvider.select(
             (state) => state.mitm.enable && state.mitm.capture,
           ),
         );
-    final exchanges = capturing && !ended
+    final exchanges = capturing
         ? ref.watch(
             mitmExchangesProvider(
               trackerInfo.id,
@@ -281,15 +280,14 @@ class TrackerInfoDetailView extends StatelessWidget {
         tabs: [
           (
             appLocalizations.timeline,
-            (context) =>
-                _buildTimeline(context, capturing: capturing && !ended),
+            (context) => _buildTimeline(context, capturing: capturing),
           ),
           if (capturing)
             (
               exchanges == 0
                   ? appLocalizations.httpRequests
                   : '${appLocalizations.httpRequests} $exchanges',
-              (_) => MitmExchangesView(trackerInfo: trackerInfo, ended: ended),
+              (_) => MitmExchangesView(trackerInfo: trackerInfo),
             ),
           (appLocalizations.connectionInfo, _buildOverview),
         ],

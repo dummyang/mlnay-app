@@ -42,11 +42,16 @@ void main() {
     final config = await _configOf(
       const PatchClashConfig(
         tcpConcurrent: true,
-        generalOverrideKeys: {GeneralOverrideKey.tcpConcurrent},
+        geodataLoader: GeodataLoader.memconservative,
+        generalOverrideKeys: {
+          GeneralOverrideKey.tcpConcurrent,
+          GeneralOverrideKey.geodataLoader,
+        },
       ),
     );
 
     expect(config['tcp-concurrent'], true);
+    expect(config['geodata-loader'], 'memconservative');
     expect(config['unified-delay'], false);
     expect(config['ipv6'], true);
   });

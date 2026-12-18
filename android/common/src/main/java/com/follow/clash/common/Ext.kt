@@ -43,26 +43,10 @@ val QuickAction.quickIntent: Intent
 val BroadcastAction.action: String
     get() = "${GlobalState.application.packageName}.intent.action.${this.name}"
 
-private const val EXTRA_RUN_GENERATION = "run_generation"
-private const val EXTRA_RUN_SERIAL = "run_serial"
-
-fun RunId.extras(): Map<String, Long> =
-    mapOf(EXTRA_RUN_GENERATION to generation, EXTRA_RUN_SERIAL to serial)
-
-fun runIdOf(extra: (String) -> Long?): RunId? =
-    RunId(extra(EXTRA_RUN_GENERATION) ?: return null, extra(EXTRA_RUN_SERIAL) ?: return null)
-
-fun Intent.putRunId(run: RunId): Intent = apply {
-    run.extras().forEach { (key, value) -> putExtra(key, value) }
-}
-
-fun Intent.longExtra(key: String): Long? = if (hasExtra(key)) getLongExtra(key, 0L) else null
-
-fun BroadcastAction.sendBroadcast(extras: Intent.() -> Unit = {}) {
+fun BroadcastAction.sendBroadcast() {
     val broadcastAction = action
     val intent = Intent(broadcastAction).apply {
         component = Components.serviceBroadcastReceiver
-        extras()
     }
     GlobalState.application.sendBroadcast(
         intent,
@@ -118,15 +102,8 @@ fun Context.registerReceiverCompat(
         filter,
         if (exported) RECEIVER_EXPORTED else RECEIVER_NOT_EXPORTED,
     )
-} else if (exported) {
-    registerReceiver(receiver, filter)
 } else {
-    registerReceiver(
-        receiver,
-        filter,
-        GlobalState.receiveBroadcastPermission,
-        null,
-    )
+    registerReceiver(receiver, filter)
 }
 
 fun Context.receiveBroadcastFlow(

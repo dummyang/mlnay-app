@@ -1,6 +1,8 @@
 import 'dart:async';
 
-import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
+import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
@@ -12,7 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
-import '../helpers/core_mocks.dart';
+class _MockCore extends Mock implements CoreHandlerInterface {}
 
 class _RunStateReader extends ConsumerStatefulWidget {
   const _RunStateReader();
@@ -40,7 +42,7 @@ const _state = RouteState(
   synced: true,
 );
 
-const _firstStamp = RouteStampDto(epoch: 3, version: 1);
+const _snapshot = RouteSnapshot(coreEpoch: 3, routeVersion: 1);
 
 RouteStamp _stamp({
   int coreEpoch = 3,
@@ -52,13 +54,15 @@ RouteStamp _stamp({
   routeVersion: routeVersion,
   hostEpoch: hostEpoch,
   proxied: proxied,
+  hits: const [RouteHit(host: 'example.com:443', exit: 'HK-01')],
 );
 
 void main() {
   group('isFresh', () {
-    test('holds under the route version it was made at', () {
+    test('holds under the route version it was made or checked at', () {
       expect(_state.isFresh(_stamp()), isTrue);
       expect(_state.isFresh(_stamp(routeVersion: 4)), isFalse);
+      expect(_state.isFresh(_stamp(routeVersion: 4).verifiedAt(5)), isTrue);
     });
 
     test('a newer route version is no move', () {
@@ -88,26 +92,12 @@ void main() {
   });
 
   group('RouteTracker', () {
-    late CoreMocks mocks;
-    late List<StreamController<RouteStampDto>> feeds;
-    late void Function(StreamController<RouteStampDto> feed) onFeed;
+    late _MockCore core;
 
     setUp(() {
-      mocks = coreMocks();
-      feeds = [];
-      onFeed = (feed) => feed.add(_firstStamp);
-      when(() => mocks.api.watchRoute()).thenAnswer((_) {
-        final feed = StreamController<RouteStampDto>();
-        feeds.add(feed);
-        onFeed(feed);
-        return feed.stream;
-      });
-    });
-
-    tearDown(() {
-      for (final feed in feeds) {
-        unawaited(feed.close());
-      }
+      core = _MockCore();
+      when(() => core.watchRoute(true)).thenAnswer((_) async => _snapshot);
+      when(() => core.watchRoute(false)).thenAnswer((_) async => _snapshot);
     });
 
     ProviderContainer build({
@@ -124,7 +114,7 @@ void main() {
           coreStatusProvider.overrideWithBuild((_, _) => status),
           runTimeProvider.overrideWithBuild((_, _) => running ? 1 : null),
           suspendProvider.overrideWithValue(false),
-          coreHandlerProvider.overrideWithValue(mocks.controller),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         ],
       );
       addTearDown(container.dispose);
@@ -171,9 +161,7 @@ void main() {
       await pumpEventQueue();
       expect(stateOf(container).proxied, isTrue);
 
-      trackerOf(
-        container,
-      ).applySnapshot(const RouteSnapshot(coreEpoch: 3, routeVersion: 1));
+      trackerOf(container).applySnapshot(_snapshot);
       expect(stateOf(container).proxied, isTrue);
     });
 
@@ -213,8 +201,7 @@ void main() {
         tracker.attach();
         await pumpEventQueue();
 
-        verify(() => mocks.api.watchRoute()).called(1);
-        expect(feeds.single.hasListener, isTrue);
+        verify(() => core.watchRoute(true)).called(1);
         final state = stateOf(container);
         expect(state.synced, isTrue);
         expect(state.coreEpoch, 3);
@@ -224,23 +211,7 @@ void main() {
         tracker.detach();
         await pumpEventQueue();
 
-        expect(feeds.single.hasListener, isFalse);
-      },
-    );
-
-    test(
-      'follows the moves the Core streams after the first counters',
-      () async {
-        final container = build();
-        trackerOf(container).attach();
-        await pumpEventQueue();
-
-        feeds.single.add(const RouteStampDto(epoch: 3, version: 4));
-        await pumpEventQueue();
-
-        expect(stateOf(container).routeVersion, 4);
-        expect(stateOf(container).hostEpoch, 1);
-        verify(() => mocks.api.watchRoute()).called(1);
+        verify(() => core.watchRoute(false)).called(1);
       },
     );
 
@@ -248,12 +219,12 @@ void main() {
       final container = build(init: false);
       trackerOf(container).attach();
       await pumpEventQueue();
-      verifyNever(() => mocks.api.watchRoute());
+      verifyNever(() => core.watchRoute(any()));
 
       container.read(initProvider.notifier).value = true;
       await pumpEventQueue();
 
-      verify(() => mocks.api.watchRoute()).called(1);
+      verify(() => core.watchRoute(true)).called(1);
       expect(stateOf(container).synced, isTrue);
     });
 
@@ -263,30 +234,35 @@ void main() {
         final container = build();
         trackerOf(container).attach();
         await pumpEventQueue();
-        verify(() => mocks.api.watchRoute()).called(1);
+        verify(() => core.watchRoute(true)).called(1);
 
         container.read(appVisibleProvider.notifier).value = false;
         await pumpEventQueue();
 
-        expect(feeds.single.hasListener, isFalse);
+        verify(() => core.watchRoute(false)).called(1);
         expect(stateOf(container).synced, isTrue);
         expect(stateOf(container).live, isFalse);
 
         trackerOf(container).resync();
         await pumpEventQueue();
-        verifyNever(() => mocks.api.watchRoute());
+        verifyNever(() => core.watchRoute(true));
 
         container.read(appVisibleProvider.notifier).value = true;
         await pumpEventQueue();
 
-        verify(() => mocks.api.watchRoute()).called(1);
+        verify(() => core.watchRoute(true)).called(1);
         expect(stateOf(container).hostEpoch, 1);
         expect(stateOf(container).live, isTrue);
       },
     );
 
-    test('a feed asked for again replaces the one on the way', () async {
-      onFeed = (_) {};
+    test('a read asked for while one is on the way runs after it', () async {
+      final reads = <Completer<RouteSnapshot>>[];
+      when(() => core.watchRoute(true)).thenAnswer((_) {
+        final read = Completer<RouteSnapshot>();
+        reads.add(read);
+        return read.future;
+      });
       final container = build();
       final tracker = trackerOf(container);
       tracker.attach();
@@ -294,29 +270,28 @@ void main() {
 
       container.read(appVisibleProvider.notifier).value = false;
       container.read(appVisibleProvider.notifier).value = true;
+      reads.single.complete(_snapshot);
       await pumpEventQueue();
 
-      expect(feeds, hasLength(2));
-      expect(feeds.first.hasListener, isFalse);
-      expect(feeds.last.hasListener, isTrue);
+      expect(reads, hasLength(2));
       expect(stateOf(container).live, isFalse);
 
-      feeds.last.add(_firstStamp);
+      reads.last.complete(_snapshot);
       await pumpEventQueue();
       expect(stateOf(container).live, isTrue);
     });
 
-    testWidgets('a feed the Core leaves unanswered is asked again', (
+    testWidgets('a read the Core leaves unanswered is asked again', (
       tester,
     ) async {
-      final answers = <void Function(StreamController<RouteStampDto>)>[
-        (feed) => feed.addError(
-          const CoreMethodException(code: 'core_unavailable', message: ''),
-        ),
-        (feed) => feed.addError(TimeoutException('no answer')),
-        (feed) => feed.add(_firstStamp),
+      final answers = <RouteSnapshot Function()>[
+        () => throw const CoreMethodException(code: 'no_response', message: ''),
+        () => throw TimeoutException('no answer'),
+        () => _snapshot,
       ];
-      onFeed = (feed) => answers.removeAt(0)(feed);
+      when(
+        () => core.watchRoute(true),
+      ).thenAnswer((_) async => answers.removeAt(0)());
       final container = build();
       trackerOf(container).attach();
       await tester.pump();
@@ -326,29 +301,14 @@ void main() {
       expect(stateOf(container).live, isFalse);
 
       await tester.pump(const Duration(seconds: 2));
-      verify(() => mocks.api.watchRoute()).called(3);
-      expect(stateOf(container).live, isTrue);
-    });
-
-    testWidgets('a feed that ends is asked again', (tester) async {
-      final answers = <void Function(StreamController<RouteStampDto>)>[
-        (feed) => unawaited(feed.close()),
-        (feed) => feed.add(_firstStamp),
-      ];
-      onFeed = (feed) => answers.removeAt(0)(feed);
-      final container = build();
-      trackerOf(container).attach();
-      await tester.pump();
-      expect(stateOf(container).live, isFalse);
-
-      await tester.pump(const Duration(seconds: 1));
-
-      verify(() => mocks.api.watchRoute()).called(2);
+      verify(() => core.watchRoute(true)).called(3);
       expect(stateOf(container).live, isTrue);
     });
 
     testWidgets('letting go stops asking again', (tester) async {
-      onFeed = (feed) => feed.addError(TimeoutException('no answer'));
+      when(
+        () => core.watchRoute(true),
+      ).thenAnswer((_) async => throw TimeoutException('no answer'));
       final container = build();
       final tracker = trackerOf(container);
       tracker.attach();
@@ -357,7 +317,7 @@ void main() {
       tracker.detach();
       await tester.pump(const Duration(minutes: 1));
 
-      verify(() => mocks.api.watchRoute()).called(1);
+      verify(() => core.watchRoute(true)).called(1);
     });
 
     test('a hidden app with nothing watching leaves the Core alone', () async {
@@ -367,7 +327,7 @@ void main() {
       container.read(appVisibleProvider.notifier).value = true;
       await pumpEventQueue();
 
-      verifyNever(() => mocks.api.watchRoute());
+      verifyNever(() => core.watchRoute(any()));
     });
 
     test(
@@ -381,13 +341,12 @@ void main() {
             CoreStatus.disconnected;
         await pumpEventQueue();
         expect(stateOf(container).synced, isFalse);
-        expect(feeds.single.hasListener, isFalse);
 
         container.read(coreStatusProvider.notifier).value =
             CoreStatus.connected;
         await pumpEventQueue();
 
-        verify(() => mocks.api.watchRoute()).called(2);
+        verify(() => core.watchRoute(true)).called(2);
         expect(stateOf(container).synced, isTrue);
         expect(stateOf(container).hostEpoch, 2);
       },

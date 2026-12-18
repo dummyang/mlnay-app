@@ -3,6 +3,8 @@ import 'package:flutter/widgets.dart';
 import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
+import 'nested_sheet.dart';
+
 sealed class _ListItemAction {
   const _ListItemAction();
 }
@@ -64,7 +66,6 @@ final class _InputAction extends _ListItemAction {
   final String title;
   final String value;
   final String? suffixText;
-  final String? hintText;
   final ValueChanged<String?> onChanged;
   final FormFieldValidator<String>? validator;
   final int? maxLength;
@@ -75,7 +76,6 @@ final class _InputAction extends _ListItemAction {
     required this.title,
     required this.value,
     this.suffixText,
-    this.hintText,
     required this.onChanged,
     this.resetValue,
     this.validator,
@@ -172,7 +172,6 @@ class ListItem<T> extends StatelessWidget {
     required String dialogTitle,
     required String value,
     String? suffixText,
-    String? hintText,
     required ValueChanged<String?> onChanged,
     FormFieldValidator<String>? validator,
     int? maxLength,
@@ -186,7 +185,6 @@ class ListItem<T> extends StatelessWidget {
          title: dialogTitle,
          value: value,
          suffixText: suffixText,
-         hintText: hintText,
          onChanged: onChanged,
          validator: validator,
          maxLength: maxLength,
@@ -250,7 +248,6 @@ class ListItem<T> extends StatelessWidget {
         position: position,
         child: DecorationListItem(
           leading: leading,
-          useItemIcon: true,
           title: title,
           subtitle: subtitle,
           trailing: trailing,
@@ -265,7 +262,6 @@ class ListItem<T> extends StatelessWidget {
     }
     final row = ListRow(
       leading: leading,
-      useItemIcon: true,
       title: title,
       subtitle: subtitle,
       trailing: trailing,
@@ -284,25 +280,6 @@ class ListItem<T> extends StatelessWidget {
       onPressed: onTap,
       child: row,
     );
-  }
-
-  Future<void> _editInput(BuildContext context, _InputAction input) async {
-    final value = await showFloatingDialog<String>(
-      context: Navigator.of(context, rootNavigator: true).context,
-      child: InputDialog(
-        title: input.title,
-        value: input.value,
-        suffixText: input.suffixText,
-        hintText: input.hintText,
-        resetValue: input.resetValue,
-        inputFormatters: input.maxLength == null
-            ? null
-            : [LengthLimitingTextInputFormatter(input.maxLength)],
-        keyboardType: input.keyboardType,
-        validator: input.validator,
-      ),
-    );
-    input.onChanged(value);
   }
 
   Widget get _pageTrailing =>
@@ -414,7 +391,27 @@ class ListItem<T> extends StatelessWidget {
         return _buildRow(
           context,
           position: position,
-          onTap: () => _editInput(context, inputDelegate),
+          onTap: () async {
+            final value = await showFloatingDialog<String>(
+              context: Navigator.of(context, rootNavigator: true).context,
+              child: InputDialog(
+                title: inputDelegate.title,
+                value: inputDelegate.value,
+                suffixText: inputDelegate.suffixText,
+                resetValue: inputDelegate.resetValue,
+                inputFormatters: inputDelegate.maxLength == null
+                    ? null
+                    : [
+                        LengthLimitingTextInputFormatter(
+                          inputDelegate.maxLength,
+                        ),
+                      ],
+                keyboardType: inputDelegate.keyboardType,
+                validator: inputDelegate.validator,
+              ),
+            );
+            inputDelegate.onChanged(value);
+          },
         );
       case final _CheckboxAction checkboxDelegate:
         return _buildRow(

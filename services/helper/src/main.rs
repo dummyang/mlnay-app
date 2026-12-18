@@ -12,21 +12,8 @@ use tokio::runtime::Runtime;
 mod service;
 
 #[cfg(all(feature = "windows-service", target_os = "windows"))]
-pub fn main() -> std::process::ExitCode {
-    match service::windows::main() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Error: {error:?}");
-            if error
-                .downcast_ref::<service::windows::InsecureInstallDirError>()
-                .is_some()
-            {
-                std::process::ExitCode::from(service::windows::EXIT_CODE_INSECURE_INSTALL_DIR)
-            } else {
-                std::process::ExitCode::FAILURE
-            }
-        }
-    }
+pub fn main() -> anyhow::Result<()> {
+    service::windows::main()
 }
 
 #[cfg(target_os = "linux")]

@@ -1,6 +1,3 @@
-import 'dart:async';
-import 'dart:ui' as ui;
-
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/manager/app_manager.dart';
@@ -9,7 +6,6 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -32,7 +28,10 @@ class HomePage extends ConsumerWidget {
         child: _HomeShell(
           child: Consumer(
             builder: (_, ref, _) {
-              final navigationItems = ref.watch(homePagesProvider).value;
+              final navigationItems = ref
+                  .watch(currentNavigationItemsStateProvider)
+                  .value;
+              final isMobile = ref.watch(isMobileViewProvider);
               return _HomePageView(
                 navigationItems: navigationItems,
                 pageBuilder: (_, index) {
@@ -40,6 +39,7 @@ class HomePage extends ConsumerWidget {
                   return _NavigationPage(
                     key: ValueKey(navigationItem.label),
                     item: navigationItem,
+                    isMobile: isMobile,
                     view: navigationItem.builder(context),
                   );
                 },
@@ -50,15 +50,6 @@ class HomePage extends ConsumerWidget {
       ),
     );
   }
-}
-
-bool _usesRootNavigator(WidgetRef ref, PageLabel label) {
-  final mobile = ref.watch(isMobileViewProvider);
-  return ref.watch(
-    stackedDestinationsProvider.select(
-      (stacked) => mobile && !stacked.contains(label),
-    ),
-  );
 }
 
 class _HomeShell extends ConsumerWidget {
@@ -73,7 +64,7 @@ class _HomeShell extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(navigationStateProvider);
-    final showBar = _usesRootNavigator(ref, state.pageLabel);
+    final isMobile = state.viewMode == ViewMode.mobile;
     final navigationItems = state.navigationItems;
     final floating = ref.watch(
       appSettingProvider.select((state) => state.floatingNavigationBar),
@@ -89,10 +80,10 @@ class _HomeShell extends ConsumerWidget {
                   child: FocusTraversalGroup(
                     policy: PageTraversalPolicy(),
                     child: BottomInsetScope(
-                      inset: showBar && floating
+                      inset: isMobile && floating
                           ? NavigationDock.insetOf(context)
                           : 0,
-                      child: _BodyPadding(hasBottomBar: showBar, child: child),
+                      child: _BodyPadding(isMobile: isMobile, child: child),
                     ),
                   ),
                 ),
@@ -101,7 +92,7 @@ class _HomeShell extends ConsumerWidget {
                   end: 0,
                   bottom: 0,
                   child: AnimatedVisibility.bottomNavigation(
-                    visible: showBar && floating,
+                    visible: isMobile && floating,
                     child: BarItemPresence.held(
                       child: _NavigationPadding(
                         child: NavigationDock(
@@ -125,7 +116,7 @@ class _HomeShell extends ConsumerWidget {
             ),
           ),
           AnimatedVisibility.bottomNavigation(
-            visible: showBar && !floating,
+            visible: isMobile && !floating,
             child: _NavigationPadding(
               child: NavigationBar(
                 destinations: [
@@ -152,18 +143,18 @@ class _HomeShell extends ConsumerWidget {
 }
 
 class _BodyPadding extends StatelessWidget {
-  const _BodyPadding({required this.hasBottomBar, required this.child});
+  const _BodyPadding({required this.isMobile, required this.child});
 
-  final bool hasBottomBar;
+  final bool isMobile;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return MediaQuery.removePadding(
       removeTop: false,
-      removeBottom: hasBottomBar,
-      removeLeft: hasBottomBar,
-      removeRight: hasBottomBar,
+      removeBottom: isMobile,
+      removeLeft: isMobile,
+      removeRight: isMobile,
       context: context,
       child: child,
     );
@@ -188,62 +179,31 @@ class _NavigationPadding extends StatelessWidget {
   }
 }
 
-class _DestinationObserver extends NavigatorObserver {
-  _DestinationObserver(this.onChanged);
-
-  final ValueChanged<bool> onChanged;
-
-  @override
-  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
-    if (topRoute.settings is! RootPage) {
-      onChanged(true);
-      return;
-    }
-    if (previousTopRoute == null) return;
-    void release() {
-      if (navigator != null && topRoute.isCurrent) onChanged(false);
-    }
-
-    if (previousTopRoute is TransitionRoute) {
-      unawaited(previousTopRoute.completed.whenComplete(release));
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) => release());
-    }
-  }
-}
-
-class _NavigationPage extends ConsumerStatefulWidget {
-  const _NavigationPage({super.key, required this.item, required this.view});
+class _NavigationPage extends StatelessWidget {
+  const _NavigationPage({
+    super.key,
+    required this.item,
+    required this.isMobile,
+    required this.view,
+  });
 
   final NavigationItem item;
+  final bool isMobile;
   final Widget view;
 
   @override
-  ConsumerState<_NavigationPage> createState() => _NavigationPageState();
-}
-
-class _NavigationPageState extends ConsumerState<_NavigationPage> {
-  late final _observer = _DestinationObserver((stacked) {
-    ref
-        .read(stackedDestinationsProvider.notifier)
-        .setStacked(widget.item.label, stacked);
-  });
-
-  @override
   Widget build(BuildContext context) {
-    final item = widget.item;
     // The global key lives here, not on the view: the same view also opens as
     // a pushed page, which may overlap a pop of itself.
     final scopedView = PageFocusScope(
-      child: KeyedSubtree(key: GlobalObjectKey(item.label), child: widget.view),
+      child: KeyedSubtree(key: GlobalObjectKey(item.label), child: view),
     );
     final keptView = KeepScope(
       key: ValueKey(item.label),
-      child: _usesRootNavigator(ref, item.label)
+      child: isMobile
           ? scopedView
           : Navigator(
               key: ValueKey('${item.label.name}_navigator'),
-              observers: [_observer],
               pages: [RootPage(child: scopedView)],
               onDidRemovePage: (_) {},
             ),
@@ -392,7 +352,9 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
 
   @override
   Widget build(BuildContext context) {
-    final itemCount = widget.navigationItems.length;
+    final itemCount = ref.watch(
+      currentNavigationItemsStateProvider.select((state) => state.value.length),
+    );
     final fade = ref.watch(
       appSettingProvider.select(
         (state) => state.tabAnimation == TabAnimation.fade,
@@ -456,84 +418,11 @@ class _FadeTabPage extends StatefulWidget {
   State<_FadeTabPage> createState() => _FadeTabPageState();
 }
 
-class FadeSnapshotPainter extends SnapshotPainter {
-  double _opacity = 1;
-  final _layer = LayerHandle<OpacityLayer>();
-
-  double get opacity => _opacity;
-
-  set opacity(double value) {
-    if (_opacity == value) {
-      return;
-    }
-    _opacity = value;
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _layer.layer = null;
-    super.dispose();
-  }
-
-  @override
-  void paintSnapshot(
-    PaintingContext context,
-    Offset offset,
-    Size size,
-    ui.Image image,
-    Size sourceSize,
-    double pixelRatio,
-  ) {
-    _layer.layer = null;
-    final alpha = ui.Color.getAlphaFromOpacity(_opacity);
-    if (alpha == 0) {
-      return;
-    }
-    final src = Rect.fromLTWH(0, 0, sourceSize.width, sourceSize.height);
-    final paint = Paint()
-      ..filterQuality = FilterQuality.medium
-      ..color = ui.Color.fromARGB(alpha, 0, 0, 0);
-    context.canvas.drawImageRect(image, src, offset & size, paint);
-  }
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset,
-    Size size,
-    PaintingContextCallback painter,
-  ) {
-    final alpha = ui.Color.getAlphaFromOpacity(_opacity);
-    if (alpha == 0) {
-      _layer.layer = null;
-      return;
-    }
-    if (alpha == 255) {
-      _layer.layer = null;
-      painter(context, offset);
-      return;
-    }
-    _layer.layer = context.pushOpacity(
-      offset,
-      alpha,
-      painter,
-      oldLayer: _layer.layer,
-    );
-  }
-
-  @override
-  bool shouldRepaint(FadeSnapshotPainter oldPainter) =>
-      oldPainter._opacity != _opacity;
-}
-
 class _FadeTabPageState extends State<_FadeTabPage> {
   final _snapshot = SnapshotController();
-  final _painter = FadeSnapshotPainter();
 
   @override
   void dispose() {
-    _painter.dispose();
     _snapshot.dispose();
     super.dispose();
   }
@@ -562,15 +451,13 @@ class _FadeTabPageState extends State<_FadeTabPage> {
         _snapshot.allowSnapshotting =
             widget.switching.value || offset.abs() > _restingDelta;
         final delta = widget.enabled ? offset : 0.0;
-        _painter.opacity = 1 - delta.abs();
         return FractionalTranslation(
           translation: Offset(-delta, 0),
-          child: child,
+          child: Opacity(opacity: 1 - delta.abs(), child: child),
         );
       },
       child: SnapshotWidget(
         controller: _snapshot,
-        painter: _painter,
         mode: SnapshotMode.permissive,
         autoresize: true,
         child: LiquidGlassHost(
@@ -592,15 +479,12 @@ class HomeBackScopeContainer extends ConsumerWidget {
     return PopGuard(
       onPop: (context) async {
         final pageLabel = ref.read(shownPageLabelProvider);
-        final page = GlobalObjectKey(pageLabel).currentContext;
-        final navigator = page == null ? null : Navigator.maybeOf(page);
-        if (navigator != null &&
-            navigator != Navigator.of(context) &&
-            await navigator.maybePop()) {
-          return false;
-        }
-        if (!context.mounted) return false;
-        if (system.isTV && pageLabel != PageLabel.dashboard) {
+        final realContext =
+            GlobalObjectKey(pageLabel).currentContext ?? context;
+        final canPop = Navigator.canPop(realContext);
+        if (canPop) {
+          Navigator.of(realContext).pop();
+        } else if (system.isTV && pageLabel != PageLabel.dashboard) {
           ref
               .read(currentPageLabelProvider.notifier)
               .toPage(PageLabel.dashboard);

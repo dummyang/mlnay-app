@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/pages/scan.dart';
-import 'package:fl_clash/pages/scan_overlay.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:flutter/services.dart';
@@ -843,7 +842,7 @@ void main() {
       );
       expect(theme.brightness, Brightness.dark);
       expect(theme.colorScheme.surface, Colors.black);
-      expect(theme.elevated, isNot(same(theme)));
+      expect(theme.elevatedColorScheme, isNotNull);
       expect(theme.bodyTextStyle.fontFamily, 'Inter');
     });
   });

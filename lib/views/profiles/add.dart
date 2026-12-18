@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/pages/scan.dart';
+import 'package:fl_clash/plugins/app.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
@@ -31,7 +32,7 @@ class AddProfileMenu extends ConsumerWidget {
       return;
     }
     if (context.mounted) {
-      await whenRouteSettled(context);
+      await whenRouteUncovered(context);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(profilesAction.addProfileFromLink(url));
@@ -64,7 +65,7 @@ class AddProfileMenu extends ConsumerWidget {
     switch (res) {
       case null:
         return;
-      case final NamedUrl single:
+      case [final single]:
         unawaited(
           profilesAction.addProfileFromLink(
             single.url,
@@ -72,22 +73,25 @@ class AddProfileMenu extends ConsumerWidget {
             ageSecretKey: single.ageSecretKey,
           ),
         );
-      case UrlBatch(:final urls):
-        unawaited(profilesAction.addProfilesFromLinks(urls));
+      default:
+        unawaited(
+          profilesAction.addProfilesFromLinks([
+            for (final item in res) item.url,
+          ]),
+        );
     }
   }
 
   Future<void> _toSendFromPhone(WidgetRef ref) async {
     final profilesAction = ref.read(profilesActionProvider.notifier);
-    final systemAction = ref.read(systemActionProvider.notifier);
-    if (!await systemAction.requestLocalNetworkPermission()) {
+    if (!(await app?.requestLocalNetworkPermission() ?? true)) {
       final appLocalizations = currentAppLocalizations;
       final res = await dialogs.showMessage(
         message: TextSpan(text: appLocalizations.sendFromPhonePermissionDenied),
         confirmText: appLocalizations.settings,
       );
       if (res == true) {
-        await systemAction.openAppSettings();
+        await app?.openAppSettings();
       }
       return;
     }

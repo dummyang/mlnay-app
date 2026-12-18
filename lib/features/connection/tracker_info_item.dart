@@ -64,7 +64,7 @@ List<PopupMenuItem> trackerInfoMenuItems(
             : null,
         onPressed: () => hideHost(trackerInfo),
       ),
-    if (metadata.mitm)
+    if (rsFeature && metadata.mitm)
       PopupMenuItem(
         glyph: AppGlyphs.eye,
         label: appLocalizations.viewHttp,
@@ -188,7 +188,7 @@ class TrackerTraffic extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final secondary = colorScheme.onSurfaceVariant;
-    final total = trackerTotalText(trackerInfo);
+    final total = (trackerInfo.upload + trackerInfo.download).traffic.show;
     final active = trackerInfo.isActive;
     return PlainTextLines(spacing: 2, [
       (

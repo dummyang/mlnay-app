@@ -62,7 +62,7 @@ static BOOL GetAccentColorViaRegistry(int64_t& argbColor) {
 }
 
 static BOOL GetWindowColorViaDwmUndocd(int64_t& argbColor) {
-  HMODULE hDwmDll = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  HMODULE hDwmDll = LoadLibrary(L"dwmapi.dll");
   if (!hDwmDll) {
     return FALSE;
   }

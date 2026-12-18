@@ -99,8 +99,7 @@ void main() {
   tearDown(() => root.delete(recursive: true));
 
   Future<String> writeTemp(String content) async {
-    final file = File('${root.path}/temp-${written.length}/cert.pem');
-    await file.create(recursive: true);
+    final file = File('${root.path}/temp-${written.length}.pem');
     await file.writeAsString(content);
     written.add(content);
     return file.path;
@@ -255,7 +254,7 @@ void main() {
       expect(processes.argumentsOf('/usr/bin/security').single, [
         'verify-cert',
         '-c',
-        '${root.path}/temp-0/cert.pem',
+        '${root.path}/temp-0.pem',
         '-p',
         'ssl',
         '-n',
@@ -311,9 +310,9 @@ void main() {
           'trustRoot',
           '-k',
           '/Users/someone/Library/Keychains/login.keychain-db',
-          '${root.path}/temp-0/cert.pem',
+          '${root.path}/temp-0.pem',
         ]);
-        expect(File('${root.path}/temp-0/cert.pem').existsSync(), isFalse);
+        expect(File('${root.path}/temp-0.pem').existsSync(), isFalse);
       },
     );
 
@@ -347,7 +346,7 @@ void main() {
         '-addstore',
         '-user',
         'Root',
-        '${root.path}/temp-0/cert.pem',
+        '${root.path}/temp-0.pem',
       ]);
     });
 
@@ -547,7 +546,7 @@ void main() {
 
       expect(await store().install(_ca), MitmInstallOutcome.installed);
 
-      final pemPath = '${root.path}/temp-0/cert.pem';
+      final pemPath = '${root.path}/temp-0.pem';
       expect(elevated, [
         [
           '/bin/sh',

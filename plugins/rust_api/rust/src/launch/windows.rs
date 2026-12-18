@@ -1,17 +1,13 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
-use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
-use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY,
-    REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
-    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    REG_OPTION_NON_VOLATILE, REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
-
-use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
 use super::entries::{
     run_value, startup_approved, url_command, url_protocol_key, RUN_KEY, STARTUP_APPROVED_ENABLED,
@@ -54,31 +50,8 @@ pub fn register_url_scheme(scheme: &str, executable: &str) -> bool {
 }
 
 pub fn read_local_machine_dword(key: &str, value: &str) -> Option<u32> {
-    Key::open(HKEY_LOCAL_MACHINE, key)?.dword(value)
-}
-
-pub fn read_local_machine_string(key: &str, value: &str) -> Option<String> {
-    Key::open(HKEY_LOCAL_MACHINE, key)?
-        .string_of(value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
-}
-
-pub fn program_files_dir() -> Option<String> {
-    let mut raw: PWSTR = null_mut();
-    // SAFETY: `raw` is a valid out-pointer and a string it receives is NUL-terminated, freed once.
-    unsafe {
-        let status = SHGetKnownFolderPath(
-            &FOLDERID_ProgramFiles,
-            KF_FLAG_DEFAULT as u32,
-            null_mut(),
-            &mut raw,
-        );
-        let folder = (status >= 0 && !raw.is_null()).then(|| {
-            let len = (0..).take_while(|&at| *raw.add(at) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(raw, len))
-        });
-        CoTaskMemFree(raw.cast());
-        folder
-    }
+    let bytes = Key::open(HKEY_LOCAL_MACHINE, key)?.read(value, RRF_RT_REG_DWORD)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
 fn wide(value: &str) -> Vec<u16> {
@@ -101,11 +74,7 @@ impl Key {
         let mut key: HKEY = null_mut();
         // SAFETY: `path` is NUL-terminated and outlives the call.
         let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, access, &mut key) };
-        if status == ERROR_SUCCESS {
-            Some(Self(key))
-        } else {
-            None
-        }
+        (status == ERROR_SUCCESS).then_some(Self(key))
     }
 
     fn create(root: HKEY, path: &str) -> Option<Self> {
@@ -161,17 +130,8 @@ impl Key {
         }
     }
 
-    fn dword(&self, name: &str) -> Option<u32> {
-        let bytes = self.read(name, RRF_RT_REG_DWORD)?;
-        Some(u32::from_le_bytes(bytes.try_into().ok()?))
-    }
-
     fn string(&self, name: &str) -> Option<String> {
-        self.string_of(name, RRF_RT_REG_SZ)
-    }
-
-    fn string_of(&self, name: &str, flags: REG_ROUTINE_FLAGS) -> Option<String> {
-        let bytes = self.read(name, flags)?;
+        let bytes = self.read(name, RRF_RT_REG_SZ)?;
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
             .0

@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/core.dart';
@@ -13,45 +14,45 @@ import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
 
 import '../helpers/app_paths.dart';
-import '../helpers/core_mocks.dart';
 import '../helpers/test_database_providers.dart';
 import '../helpers/test_profiles.dart';
 
+class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}
+
 void main() {
   late Directory tempDir;
-  late CoreMocks mocks;
+  late _MockCoreHandlerInterface core;
   late Script script;
   late ScriptEvaluator engine;
 
   setUpAll(() async {
     tempDir = await Directory.systemTemp.createTemp('script_outbounds_test');
     await useAppPaths(tempDir);
-    script = Script(id: 7, label: 'rename', lastUpdateTime: DateTime(2026));
-    await File(
-      await script.path,
-    ).writeAsStringAtomically('const main = (config) => config;');
+    script = await Script(
+      id: 7,
+      label: 'rename',
+      lastUpdateTime: DateTime(2026),
+    ).save('const main = (config) => config;');
   });
 
   tearDownAll(() => tempDir.delete(recursive: true));
 
   setUp(() {
     engine = scriptEvaluator;
-    mocks = coreMocks();
-    when(() => mocks.api.readConfig(any())).thenAnswer(
-      (_) async => const ConfigReadOutput(
-        config: {
-          'proxies': [
-            {'name': 'node', 'type': 'ss', 'server': 'example.com'},
-          ],
-          'proxy-groups': [
-            {
-              'name': 'Before',
-              'type': 'select',
-              'proxies': ['node'],
-            },
-          ],
-        },
-      ),
+    core = _MockCoreHandlerInterface();
+    when(() => core.readConfig(any())).thenAnswer(
+      (_) async => <String, dynamic>{
+        'proxies': [
+          {'name': 'node', 'type': 'ss', 'server': 'example.com'},
+        ],
+        'proxy-groups': [
+          {
+            'name': 'Before',
+            'type': 'select',
+            'proxies': ['node'],
+          },
+        ],
+      },
     );
   });
 
@@ -62,7 +63,7 @@ void main() {
       overrides: [
         profilesProvider.overrideWith(() => TestProfiles([profile])),
         scriptsProvider.overrideWith(() => TestScripts([script])),
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
       ],
     );
     addTearDown(container.dispose);
@@ -120,6 +121,6 @@ void main() {
     final profile = Profile.normal(label: 'sub');
 
     expect(await outboundsOf(profile), isNull);
-    verifyNever(() => mocks.api.readConfig(any()));
+    verifyNever(() => core.readConfig(any()));
   });
 }

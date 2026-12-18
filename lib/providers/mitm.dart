@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:fl_clash/core/core.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -7,7 +6,7 @@ import 'package:collection/collection.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/mitm_body.dart';
 import 'package:fl_clash/common/mitm_protobuf.dart';
-import 'package:fl_clash/common/mitm_module_file.dart';
+import 'package:fl_clash/common/mitm_module.dart';
 import 'package:fl_clash/common/mitm_network.dart';
 import 'package:fl_clash/common/mitm_trust.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -32,14 +31,13 @@ const _exchangesRefreshInterval = Duration(seconds: 2);
 class MitmCa extends _$MitmCa {
   @override
   Future<MitmCertificate?> build() {
-    return ref.read(coreHandlerProvider).api.getMitmCertificate();
+    return ref.read(coreHandlerProvider).getMitmCertificate();
   }
 
   Future<void> generate() async {
     final certificate = await ref
         .read(coreHandlerProvider)
-        .api
-        .createMitmCertificate();
+        .generateMitmCertificate();
     if (!ref.mounted) {
       return;
     }
@@ -70,7 +68,7 @@ class MitmTrustState extends _$MitmTrustState {
       final core = ref.read(coreHandlerProvider);
       check = await store.check(
         ca,
-        () => core.api.issueMitmCertificate(mitmCheckHost),
+        () => core.issueMitmCertificate(mitmCheckHost),
       );
     }
     if (ref.mounted) {
@@ -193,10 +191,9 @@ class MitmTrustState extends _$MitmTrustState {
 /// Fetched again while shown, until the connection has closed and none of its
 /// requests is pending.
 @riverpod
-Future<MitmExchangeList> mitmExchanges(Ref ref, int connectionId) async {
+Future<MitmExchangeList> mitmExchanges(Ref ref, String connectionId) async {
   final list = await ref
       .read(coreHandlerProvider)
-      .api
       .getMitmExchanges(connectionId);
   final settled =
       list.closed && !list.exchanges.any((exchange) => exchange.pending);
@@ -209,7 +206,7 @@ Future<MitmExchangeList> mitmExchanges(Ref ref, int connectionId) async {
 
 @riverpod
 Future<MitmExchange?> mitmExchange(Ref ref, int id) async {
-  final exchange = await ref.read(coreHandlerProvider).api.getMitmExchange(id);
+  final exchange = await ref.read(coreHandlerProvider).getMitmExchange(id);
   if (exchange != null && exchange.pending && ref.mounted) {
     final timer = Timer(_exchangesRefreshInterval, ref.invalidateSelf);
     ref.onDispose(timer.cancel);
@@ -226,7 +223,6 @@ Future<MitmBodyContent?> mitmBody(
 }) async {
   final body = await ref
       .read(coreHandlerProvider)
-      .api
       .getMitmBody(id, response: response);
   if (body == null) {
     return null;
@@ -304,7 +300,7 @@ typedef _MitmLineCheck = ({
 });
 
 Future<_MitmLineCheck> _checkOf(Ref ref, MitmRules mitm) async {
-  final check = await ref.read(coreHandlerProvider).api.checkMitmRules(mitm);
+  final issues = await ref.read(coreHandlerProvider).validateMitm(mitm);
   Map<MitmList, Map<String, T>> byLine<T>(Map<MitmList, Map<int, T>> lists) => {
     for (final MapEntry(key: list, value: lines) in lists.entries)
       list: {
@@ -312,170 +308,32 @@ Future<_MitmLineCheck> _checkOf(Ref ref, MitmRules mitm) async {
           ?mitm.linesOf(list).elementAtOrNull(index): value,
       },
   };
-  return (issues: byLine(check.issues), views: byLine(check.views));
-}
-
-/// A line of one of a module's lists, as the module writes it, with how the
-/// Core reads it or why it does not apply.
-typedef MitmModuleLine = ({
-  int line,
-  String text,
-  String? issue,
-  MitmLineView? view,
-});
-
-typedef MitmModuleDetails = ({
-  MitmModuleRead read,
-  Map<MitmList, List<MitmModuleLine>> lists,
-});
-
-typedef MitmHostRow = ({String host, bool exclude, String? issue});
-
-String mitmHostText(MitmHostEntry entry) => switch (entry.port) {
-  final port? when entry.host.contains(':') => '[${entry.host}]:$port',
-  final port? => '${entry.host}:$port',
-  null => entry.host,
-};
-
-/// An issue the Core gives no item for stays with its whole line.
-bool _reasonsCover(MitmLineView? view) =>
-    view is MitmHostsView && view.entries.any((entry) => entry.reason != null);
-
-final _hostRows = Expando<List<MitmHostRow>>();
-final _hostSearchTexts = Expando<({String excluded, List<String> texts})>();
-
-extension MitmModuleDetailsExt on MitmModuleDetails {
-  MitmNetwork get network => MitmNetwork.fromCoreJson(read.network);
-
-  /// Nothing in it applies or is left out of a section: not a module at all.
-  bool get isEmpty =>
-      read.rules.isEmpty &&
-      read.ruleSets.isEmpty &&
-      read.arguments.isEmpty &&
-      read.resources.isEmpty &&
-      read.declaredScripts.isEmpty &&
-      network.isEmpty &&
-      lists.values.every((lines) => lines.isEmpty) &&
-      read.ignored.every(
-        (line) => line.reason == 'section' && line.detail == null,
-      );
-
-  List<String> hostsOf(MitmList list) => [
-    for (final line in lists[list] ?? const <MitmModuleLine>[])
-      if (line.view case MitmHostsView(:final entries))
-        for (final entry in entries)
-          if (!entry.exclude && entry.reason == null)
-            entry.port == null ? entry.host : '${entry.host}:${entry.port}',
-  ];
-
-  List<MitmHostRow> get hostRows => _hostRows[lists] ??= [
-    for (final line
-        in lists[MitmList.hostname] ?? const <MitmModuleLine>[]) ...[
-      if (line.view case MitmHostsView(:final entries))
-        for (final entry in entries)
-          (
-            host: mitmHostText(entry),
-            exclude: entry.exclude,
-            issue: entry.reason,
-          ),
-      if (line.issue case final issue? when !_reasonsCover(line.view))
-        (host: line.text, exclude: false, issue: issue),
-    ],
-  ];
-
-  /// What a search matches in each of [hostRows], made once per label for
-  /// the excluded ones: the rows are records, which an [Expando] cannot key.
-  List<String> hostSearchTexts(String excluded) {
-    final rows = hostRows;
-    if (_hostSearchTexts[rows] case final cached?
-        when cached.excluded == excluded) {
-      return cached.texts;
-    }
-    final texts = [
-      for (final row in rows)
-        SearchQuery.textOf([row.host, row.issue, if (row.exclude) excluded]),
-    ];
-    _hostSearchTexts[rows] = (excluded: excluded, texts: texts);
-    return texts;
-  }
-
-  List<String> get clientSources => [
-    for (final line
-        in lists[MitmList.clientSourceAddress] ?? const <MitmModuleLine>[])
-      if (line.view case MitmSourcesView(:final entries))
-        for (final entry in entries)
-          if (!entry.exclude) entry.network,
-  ];
-}
-
-Future<MitmModuleDetails> readMitmModule(
-  Ref ref,
-  MitmModule module,
-  String source,
-) => ref
-    .read(coreHandlerProvider)
-    .api
-    .getMitmModuleRead(
-      source,
-      arguments: module.arguments,
-      attachments: mitmAttachments(module),
-      language: mitmModuleLanguage,
-      map: _detailsOf(source),
-    );
-
-/// Keep `ref` out of the closure sent to the decoding isolate.
-MitmModuleDetails Function(MitmModuleRead, MitmCheck) _detailsOf(
-  String source,
-) =>
-    (read, check) => mitmModuleDetailsOf(source, read, check);
-
-MitmModuleDetails mitmModuleDetailsOf(
-  String source,
-  MitmModuleRead read,
-  MitmCheck check,
-) {
-  final lines = source.split(RegExp(r'\r\n|\r|\n'));
   return (
-    read: read,
-    lists: {
-      for (final list in MitmList.values)
-        list: [
-          for (final index in {
-            ...?check.views[list]?.keys,
-            ...?check.issues[list]?.keys,
-          }.sorted((a, b) => a.compareTo(b)))
-            (
-              line: index,
-              text: lines.elementAtOrNull(index - 1)?.trim() ?? '',
-              issue: check.issues[list]?[index],
-              view: check.views[list]?[index],
-            ),
-        ],
-    },
+    issues: byLine(issues),
+    views: const <MitmList, Map<String, MitmLineView>>{},
   );
 }
 
 /// A module that fails to read adds nothing, so the VPN can still start.
 @riverpod
-Future<List<({MitmModule module, MitmModuleDetails details})>>
-enabledMitmModules(Ref ref) async {
-  if (!ref.watch(
-    patchClashConfigProvider.select((state) => state.mitm.enable),
-  )) {
+Future<List<({String name, MitmModuleContent content})>> enabledMitmModules(
+  Ref ref,
+) async {
+  if (!(rsFeature &&
+      ref.watch(
+        patchClashConfigProvider.select((state) => state.mitm.enable),
+      ))) {
     return const [];
   }
   final modules = await ref.watch(mitmModulesProvider.future);
-  final read = <({MitmModule module, MitmModuleDetails details})>[];
+  final contents = <({String name, MitmModuleContent content})>[];
   for (final module in modules.where((module) => module.enabled)) {
     try {
-      final details = await ref.watch(
+      final content = await ref.watch(
         mitmModuleContentProvider(module.id).future,
       );
-      if (details != null &&
-          (module.accepted == true ||
-              (!details.read.asksConsent &&
-                  details.read.declaredScripts.isEmpty))) {
-        read.add((module: module, details: details));
+      if (content != null) {
+        contents.add((name: module.name, content: content));
       }
     } catch (e) {
       commonPrint.log(
@@ -484,15 +342,15 @@ enabledMitmModules(Ref ref) async {
       );
     }
   }
-  return read;
+  return contents;
 }
 
 @riverpod
 Future<Map<String, List<String>>> mitmModuleExits(Ref ref) async {
   final exits = <String, List<String>>{};
   for (final module in await ref.watch(enabledMitmModulesProvider.future)) {
-    for (final exit in module.details.read.namedPolicies) {
-      exits.putIfAbsent(exit, () => []).add(module.module.name);
+    for (final exit in module.content.exits) {
+      exits.putIfAbsent(exit, () => []).add(module.name);
     }
   }
   return exits;
@@ -560,14 +418,11 @@ Future<List<MitmNetworkChangeState>> mitmModuleNetworkChanges(
     if (!module.enabled) {
       continue;
     }
-    final MitmModuleDetails? details;
-    try {
-      details = await ref.watch(mitmModuleContentProvider(module.id).future);
-    } catch (_) {
-      continue;
-    }
-    if (details != null && !details.network.isEmpty) {
-      later.add((module.name, details.network));
+    final content = await ref.watch(
+      mitmModuleContentProvider(module.id).future,
+    );
+    if (content != null && !content.network.isEmpty) {
+      later.add((module.name, content.network));
     }
   }
   return [
@@ -599,18 +454,17 @@ Future<MitmTakeover> mitmTakeover(Ref ref) async {
   final keys = <MitmNetworkKey, String>{};
   final hosts = <String, String>{};
   final nameserverPolicy = <String, String>{};
-  for (final enabled in await ref.watch(enabledMitmModulesProvider.future)) {
-    final name = enabled.module.name;
-    for (final change in enabled.details.network.changes) {
+  for (final module in await ref.watch(enabledMitmModulesProvider.future)) {
+    for (final change in module.content.network.changes) {
       switch (change.key) {
         case MitmNetworkKey.hosts:
-          hosts[change.entry!] = name;
+          hosts[change.entry!] = module.name;
         case MitmNetworkKey.nameserverPolicy:
-          nameserverPolicy[change.entry!] = name;
+          nameserverPolicy[change.entry!] = module.name;
         case MitmNetworkKey.routeExcludeAddress when system.isAndroid:
           break;
         case final key when change.replaces:
-          keys[key] = name;
+          keys[key] = module.name;
         default:
           break;
       }
@@ -623,25 +477,39 @@ Future<MitmTakeover> mitmTakeover(Ref ref) async {
 Future<MitmNetwork> mitmModuleNetwork(Ref ref) async => MitmNetwork.merge(
   (await ref.watch(
     enabledMitmModulesProvider.future,
-  )).map((module) => module.details.network),
+  )).map((module) => module.content.network),
 );
 
-/// The modules in force by the names the profile gives them.
+typedef MitmModuleDetails = ({
+  MitmModuleContent content,
+  Map<MitmList, Map<String, String>> issues,
+  Map<MitmList, Map<String, MitmLineView>> views,
+});
+
+MitmModuleContent _parseModuleSource(MitmModuleSource source) =>
+    parseMitmModule(
+      source.content,
+      values: source.arguments,
+      resources: source.resources,
+    );
+
+/// Null while the module's content is not on disk.
 @riverpod
-Future<Map<String, MitmModuleStatus>> mitmModuleStatus(Ref ref) async {
-  ref.watch(
-    coreStatusProvider.select((status) => status == CoreStatus.connected),
-  );
-  final modules = await ref.read(coreHandlerProvider).api.getMitmModuleStatus();
-  return {for (final module in modules) module.name: module};
+Future<MitmModuleDetails?> mitmModuleDetails(Ref ref, int id) async {
+  final content = await ref.watch(mitmModuleContentProvider(id).future);
+  if (content == null) {
+    return null;
+  }
+  final check = await _checkOf(ref, content.mitm);
+  return (content: content, issues: check.issues, views: check.views);
 }
 
 Duration? _noRetry(int retryCount, Object error) => null;
 
-/// Null while the module's file is not on disk. A file that fails to read
-/// fails again until it or the module changes, which rebuilds this anyway.
+/// A file that fails to parse fails again until it changes, which rebuilds
+/// this anyway.
 @Riverpod(retry: _noRetry)
-Future<MitmModuleDetails?> mitmModuleContent(Ref ref, int id) async {
+Future<MitmModuleContent?> mitmModuleContent(Ref ref, int id) async {
   final module = ref.watch(
     mitmModulesProvider.select(
       (state) => state.value?.firstWhereOrNull((item) => item.id == id),
@@ -650,20 +518,16 @@ Future<MitmModuleDetails?> mitmModuleContent(Ref ref, int id) async {
   if (module == null) {
     return null;
   }
-  // A read the Core could not answer is tried again once it connects.
-  ref.watch(
-    coreStatusProvider.select((status) => status == CoreStatus.connected),
-  );
-  final text = await mitmModuleText(module);
-  return text == null ? null : readMitmModule(ref, module, text);
-}
-
-Future<String?> mitmModuleText(MitmModule module) async {
   final file = File(join(await appPath.mitmModulesDirPath, module.fileName));
-  if (!await file.exists()) return null;
-  return compute(_readModuleText, file.path);
+  if (!await file.exists()) {
+    return null;
+  }
+  return compute(
+    _parseModuleSource,
+    MitmModuleSource(
+      content: await file.readAsString(),
+      arguments: module.arguments,
+      resources: module.resources,
+    ),
+  );
 }
-
-/// A module runs to hundreds of kilobytes, too long to decode on the UI isolate
-/// while a page that shows it moves in.
-String _readModuleText(String path) => File(path).readAsStringSync();

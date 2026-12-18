@@ -10,6 +10,19 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'generated/database.g.dart';
 
+Future<void> withRollback<T>({
+  required T snapshot,
+  required FutureOr<void> Function() action,
+  required void Function(T snapshot) rollback,
+}) async {
+  try {
+    await action();
+  } catch (e, s) {
+    rollback(snapshot);
+    Error.throwWithStackTrace(e, s);
+  }
+}
+
 Future<void> _persistOptimistically<T>(
   T previous,
   T next,
@@ -361,9 +374,35 @@ class Scripts extends _$Scripts with AsyncNotifierMixin, OptimisticMixin {
   @override
   List<Script> get value => state.value ?? [];
 
+  void put(Script script) {
+    final next = List<Script>.from(value);
+    final index = next.indexWhere((item) => item.id == script.id);
+    if (index != -1) {
+      next[index] = script;
+    } else {
+      next.add(script);
+    }
+    optimistic(next, () => database.scripts.put(script.toCompanion()));
+  }
+
+  void del(int id) {
+    final next = List<Script>.from(value);
+    final index = next.indexWhere((item) => item.id == id);
+    if (index == -1) return;
+    next.removeAt(index);
+    optimistic(next, () => database.scripts.remove((t) => t.id.equals(id)));
+  }
+
   void order(int oldIndex, int newIndex) {
     final next = value.copyAndReorder(oldIndex, newIndex);
-    optimistic(next, () => database.scriptsDao.reorder(next));
+    final changed = <ScriptsCompanion>[];
+    next.forEachIndexed((index, item) {
+      if (item.order != index) {
+        next[index] = item.copyWith(order: index);
+        changed.add(item.toCompanion(index));
+      }
+    });
+    optimistic(next, () => database.scriptsDao.putAll(changed));
   }
 
   @override
@@ -387,24 +426,43 @@ class MitmModules extends _$MitmModules
   @override
   List<MitmModule> get value => state.value ?? [];
 
-  Future<void> add(MitmModule module, {bool first = false}) {
-    final index = first ? 0 : value.length;
-    final added = module.copyWith(order: index);
-    final next = List.of(value)..insert(index, added);
-    return optimisticAsync(
-      next,
-      () => database.mitmModulesDao.add(added, first ? next : null),
-    );
+  void put(MitmModule module, {bool first = false}) {
+    final next = List<MitmModule>.from(value);
+    final index = next.indexWhere((item) => item.id == module.id);
+    if (index == -1 && first) {
+      _reorder([module, ...next]);
+      return;
+    }
+    final saved = index == -1 ? module.copyWith(order: next.length) : module;
+    if (index == -1) {
+      next.add(saved);
+    } else {
+      next[index] = saved;
+    }
+    optimistic(next, () => database.mitmModules.put(saved.toCompanion()));
   }
 
-  Future<void> change(MitmModule module, {String? moveTo}) => optimisticAsync([
-    for (final m in value)
-      m.id == module.id ? module.copyWith(order: m.order) : m,
-  ], () => database.mitmModulesDao.change(module, moveTo));
+  void del(int id) {
+    final next = List<MitmModule>.from(value);
+    final index = next.indexWhere((item) => item.id == id);
+    if (index == -1) return;
+    next.removeAt(index);
+    optimistic(next, () => database.mitmModules.remove((t) => t.id.equals(id)));
+  }
 
   void order(int oldIndex, int newIndex) {
-    final next = value.copyAndReorder(oldIndex, newIndex);
-    optimistic(next, () => database.mitmModulesDao.reorder(next));
+    _reorder(value.copyAndReorder(oldIndex, newIndex));
+  }
+
+  void _reorder(List<MitmModule> next) {
+    final changed = <MitmModulesCompanion>[];
+    next.forEachIndexed((index, item) {
+      if (item.order != index) {
+        next[index] = item.copyWith(order: index);
+        changed.add(item.toCompanion(index));
+      }
+    });
+    optimistic(next, () => database.mitmModulesDao.putAll(changed));
   }
 
   @override
@@ -530,6 +588,17 @@ class IconSets extends _$IconSets with AsyncNotifierMixin, OptimisticMixin {
   @override
   List<IconSet> get value => state.value ?? [];
 
+  void put(IconSet iconSet) {
+    final next = List<IconSet>.from(value);
+    final index = next.indexWhere((item) => item.id == iconSet.id);
+    if (index != -1) {
+      next[index] = iconSet;
+    } else {
+      next.add(iconSet);
+    }
+    optimistic(next, () => database.iconSets.put(iconSet.toCompanion()));
+  }
+
   void del(int id) {
     optimistic(
       value.where((item) => item.id != id).toList(),
@@ -539,7 +608,14 @@ class IconSets extends _$IconSets with AsyncNotifierMixin, OptimisticMixin {
 
   void order(int oldIndex, int newIndex) {
     final next = value.copyAndReorder(oldIndex, newIndex);
-    optimistic(next, () => database.iconSetsDao.reorder(next));
+    final changed = <IconSetsCompanion>[];
+    next.forEachIndexed((index, item) {
+      if (item.order != index) {
+        next[index] = item.copyWith(order: index);
+        changed.add(item.toCompanion(index));
+      }
+    });
+    optimistic(next, () => database.iconSetsDao.putAll(changed));
   }
 
   @override

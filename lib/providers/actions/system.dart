@@ -29,26 +29,9 @@ class SystemAction extends _$SystemAction {
     return await app?.requestInstalledAppsPermission() ?? false;
   }
 
-  Future<bool> requestLocalNetworkPermission() async {
-    return await app?.requestLocalNetworkPermission() ?? true;
-  }
-
-  Future<bool?> openAppSettings() async {
-    return app?.openAppSettings();
-  }
-
-  Future<bool?> openCertificateSettings({bool userCredentials = false}) async {
-    return app?.openCertificateSettings(userCredentials: userCredentials);
-  }
-
   Future<void> handleExit([bool needSave = true]) {
-    ref.read(runClockProvider.notifier).endFeedForExit();
     final coordinator = _exitCoordinator ??= SystemExitCoordinator(
       watchdogDuration: exitWatchdogDuration,
-      // sing-box's FatalStopTimeout, which bounds its whole close, the system
-      // proxy reset included.
-      restoreDeadline: const Duration(seconds: 10),
-      restoreSystemProxy: restoreSystemProxy,
       closeWindow: closeWindow,
       closeCore: closeCore,
       exitApplication: exitApplication,
@@ -71,12 +54,11 @@ class SystemAction extends _$SystemAction {
         );
       });
     }
-    await Future.wait([?saveOperation, bootGuard.markClosed()]);
-  }
-
-  @protected
-  Future<void> restoreSystemProxy() async {
-    await systemProxyQueue?.close();
+    await Future.wait([
+      ?saveOperation,
+      bootGuard.markClosed(),
+      ?systemProxyQueue?.close(),
+    ]);
   }
 
   Future<void> _savePreferencesSafely() async {
@@ -117,7 +99,6 @@ class SystemAction extends _$SystemAction {
 
   @protected
   Future<void> closeCore() async {
-    await ref.read(usageActionProvider.notifier).collectLast();
     await _core.close();
     commonPrint.log('exit');
   }
@@ -133,7 +114,7 @@ class SystemAction extends _$SystemAction {
       if (system.isDesktop) {
         await _savePreferencesSafely();
       }
-      await app?.moveTaskToBack();
+      await system.back();
       await windowPort?.hide();
     } else {
       await handleExit();
@@ -146,8 +127,8 @@ class SystemAction extends _$SystemAction {
 
   void updateTun() {
     ref
-        .read(setupActionProvider.notifier)
-        .setTun(!ref.read(effectiveTunProvider));
+        .read(patchClashConfigProvider.notifier)
+        .update((state) => state.copyWith.tun(enable: !state.tun.enable));
   }
 
   void updateSystemProxy() {
@@ -193,6 +174,7 @@ class SystemAction extends _$SystemAction {
   }
 
   Future<void> updateLocalIp() async {
+    ref.read(localIpProvider.notifier).value = null;
     await Future.delayed(commonDuration);
     ref.read(localIpProvider.notifier).value = await getLocalIpAddress();
   }

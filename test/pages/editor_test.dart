@@ -2,6 +2,7 @@ import 'package:fl_clash/pages/editor.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/glyph_finders.dart';
@@ -56,10 +57,7 @@ void main() {
           title: 'Editor',
           content: '',
           titleEditable: true,
-          onSave: (title, _) {
-            saved.add(title);
-            return null;
-          },
+          onSave: (_, title, _) => saved.add(title),
         ),
       ),
     );
@@ -89,4 +87,4 @@ void main() {
   });
 }
 
-EditorSaved? _noopSave(String title, EditorContent content) => null;
+void _noopSave(BuildContext context, String title, EditorContent content) {}

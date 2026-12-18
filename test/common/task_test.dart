@@ -41,6 +41,36 @@ void main() {
     expect(config['proxy-groups'].first['proxies'], [name]);
   });
 
+  test('toGroupsTask converts, selects, and sorts core proxy data', () async {
+    final proxies = <String, dynamic>{
+      'Selector': {
+        'name': 'Selector',
+        'type': 'Selector',
+        'now': 'Beta',
+        'all': ['Zulu', 'Beta', 'missing'],
+      },
+      'Direct': {'name': 'Direct', 'type': 'Direct'},
+      'Zulu': {'name': 'Zulu', 'type': 'Direct'},
+      'Beta': {'name': 'Beta', 'type': 'Direct'},
+    };
+    final groups = await toGroupsTask(
+      ComputeGroupsState(
+        proxiesData: ProxiesData(
+          all: const ['Selector', 'Direct'],
+          proxies: proxies,
+        ),
+        sortType: ProxiesSortType.name,
+        delayMap: const {},
+        selectedMap: const {'Selector': 'Beta'},
+        defaultTestUrl: 'https://example.com/generate_204',
+      ),
+    );
+
+    expect(groups, hasLength(1));
+    expect(groups.single.name, 'Selector');
+    expect(groups.single.all.map((proxy) => proxy.name), ['Beta', 'Zulu']);
+  });
+
   test(
     'clashConfigTask parses core config data off the main isolate',
     () async {
@@ -77,6 +107,43 @@ void main() {
       expect(clashConfig.subRules, ['nested']);
     },
   );
+
+  test('toGroupsTask leaves the source proxy map untouched', () async {
+    final proxies = <String, dynamic>{
+      'Selector': {
+        'name': 'Selector',
+        'type': 'Selector',
+        'all': ['Beta'],
+      },
+      'Beta': {'name': 'Beta', 'type': 'Direct'},
+    };
+    final state = ComputeGroupsState(
+      proxiesData: ProxiesData(all: const ['Selector'], proxies: proxies),
+      sortType: ProxiesSortType.none,
+      delayMap: const {},
+      selectedMap: const {},
+      defaultTestUrl: '',
+    );
+
+    await buildGroups(state);
+    await buildGroups(state);
+
+    expect(proxies['Selector']['all'], ['Beta']);
+  });
+
+  test('toGroupsTask returns empty data without proxies', () async {
+    final groups = await toGroupsTask(
+      const ComputeGroupsState(
+        proxiesData: ProxiesData(proxies: {}, all: []),
+        sortType: ProxiesSortType.none,
+        delayMap: {},
+        selectedMap: {},
+        defaultTestUrl: '',
+      ),
+    );
+
+    expect(groups, isEmpty);
+  });
 
   test(
     'makeRealProfileTask normalizes runtime config and added rules',
@@ -140,9 +207,10 @@ void main() {
       expect(config['allow-lan'], true);
       expect(config['global-ua'], 'FlClash-Test');
       expect(config['profile']['store-selected'], false);
-      expect(config['dns']['nameserver'], contains('1.1.1.1'));
-      expect(config['dns']['nameserver'], isNot(contains('system://')));
-      expect(config['dns']['append-system'], true);
+      expect(
+        config['dns']['nameserver'],
+        containsAll(['1.1.1.1', 'system://']),
+      );
       expect(config['hosts']['router.local'], ['192.168.1.1', '192.168.1.2']);
       expect(config['sniffer']['sniff']['HTTP']['ports'], ['80', '443']);
       expect(
@@ -280,13 +348,17 @@ void main() {
 
   group('module exits', () {
     const module = MitmModuleSource(
-      name: '1',
-      path: 'modules/1.sgmodule',
-      policies: {'Media', 'PROXY', 'AI'},
+      content: '''
+[Rule]
+DOMAIN,a.example,Media
+DOMAIN,b.example,PROXY
+RULE-SET,https://example.com/ai.list,AI,no-resolve
+DOMAIN,c.example,REJECT
+''',
     );
 
-    Map<Object?, Object?> modulePolicyOf(YamlMap config) =>
-        Map.of((config['mitm'] as YamlMap)['module-policy'] as YamlMap);
+    List<Object?> moduleRulesOf(YamlMap config) =>
+        (config['rules'] as List).take(4).toList();
 
     Future<YamlMap> normal(Map<String, String> exitTargets) async {
       final rawConfig = await decodeJSONTask<Map<String, dynamic>>(
@@ -321,29 +393,66 @@ void main() {
 
     test('go to a group of their name, then where MATCH goes', () async {
       final config = await normal(const {});
-      expect(modulePolicyOf(config), {
-        'Media': 'Media',
-        'PROXY': 'Proxy',
-        'AI': 'Proxy',
-      });
-      expect(config['rules'], ['MATCH,Proxy']);
+      final rules = moduleRulesOf(config);
+      expect(rules.take(2), [
+        'DOMAIN,a.example,Media',
+        'DOMAIN,b.example,Proxy',
+      ]);
+      expect('${rules[2]}', matches(r'^RULE-SET,mitm-\w+,Proxy,no-resolve$'));
+      expect(rules[3], 'DOMAIN,c.example,REJECT');
+      final set = '${rules[2]}'.split(',')[1];
+      expect(
+        (config['rule-providers'] as YamlMap)[set]['url'],
+        'https://example.com/ai.list',
+      );
     });
 
     test(
       'go where the profile maps them, and back from a target gone',
       () async {
-        final config = await normal({
-          'PROXY': 'HK',
-          'AI': 'DIRECT',
-          'Media': 'Gone',
-        });
-        expect(modulePolicyOf(config), {
-          'Media': 'Media',
-          'PROXY': 'HK',
-          'AI': 'DIRECT',
-        });
+        final rules = moduleRulesOf(
+          await normal({'PROXY': 'HK', 'AI': 'DIRECT', 'Media': 'Gone'}),
+        );
+        expect(rules[0], 'DOMAIN,a.example,Media');
+        expect(rules[1], 'DOMAIN,b.example,HK');
+        expect('${rules[2]}', endsWith(',DIRECT,no-resolve'));
       },
     );
+
+    test('read an attached rule set where it is, not confined', () async {
+      final rawConfig = await decodeJSONTask<Map<String, dynamic>>(
+        jsonEncode({
+          'rules': ['MATCH,DIRECT'],
+        }),
+      );
+      final real = await makeRealProfileTask(
+        MakeRealProfileState(
+          profilesPath: '/profiles',
+          profileId: 7,
+          rawConfig: rawConfig,
+          realPatchConfig: const PatchClashConfig(mitm: Mitm(enable: true)),
+          appendSystemDns: false,
+          proxyGroups: const [],
+          rules: const [],
+          addedRules: const [],
+          defaultUA: 'FlClash-Test',
+          mitmModules: const [
+            MitmModuleSource(
+              content: '[Rule]\nDOMAIN-SET,reject.conf,REJECT\n',
+              resources: {'reject.conf': 'ab12.conf'},
+            ),
+          ],
+        ),
+      );
+      final config = loadYaml(real.yaml) as YamlMap;
+      final set = '${(config['rules'] as List).first}'.split(',')[1];
+      expect(Map.of((config['rule-providers'] as YamlMap)[set] as YamlMap), {
+        'type': 'file',
+        'behavior': 'domain',
+        'format': 'domain-set',
+        'path': 'mitm/resources/ab12.conf',
+      });
+    });
 
     test('in a custom profile go to its own groups', () async {
       final real = await makeRealProfileTask(
@@ -374,11 +483,10 @@ void main() {
           mitmModules: [module],
         ),
       );
-      expect(modulePolicyOf(loadYaml(real.yaml) as YamlMap), {
-        'Media': 'Media',
-        'PROXY': 'Select',
-        'AI': 'Media',
-      });
+      final rules = moduleRulesOf(loadYaml(real.yaml) as YamlMap);
+      expect(rules[0], 'DOMAIN,a.example,Media');
+      expect(rules[1], 'DOMAIN,b.example,Select');
+      expect('${rules[2]}', endsWith(',Media,no-resolve'));
     });
   });
 
@@ -481,7 +589,6 @@ void main() {
 
     expect(config['dns']['enable'], true);
     expect(config['dns']['nameserver'], isNot(contains('system://')));
-    expect(config['dns']['append-system'], isNull);
     expect(config['proxy-groups'], hasLength(1));
     expect(config['proxy-groups'][0].keys, ['name', 'type', 'proxies']);
     expect(config['proxy-groups'][0]['type'], 'select');
@@ -526,40 +633,11 @@ void main() {
       'www.example.com': ['8.8.8.8'],
     });
     expect(config['dns']['nameserver'], isNot(contains('system://')));
-    expect(config['dns']['append-system'], isNull);
     expect(
       config['proxy-providers']['first']['path'],
       isNot(config['proxy-providers']['second']['path']),
     );
   });
-
-  test(
-    'makeRealProfileTask hands back the built config only on request',
-    () async {
-      Future<RealProfile> build({required bool keepOverlay}) =>
-          makeRealProfileTask(
-            MakeRealProfileState(
-              profilesPath: '/profiles',
-              profileId: 13,
-              rawConfig: {
-                'rules': ['MATCH,DIRECT'],
-              },
-              realPatchConfig: const PatchClashConfig(),
-              appendSystemDns: false,
-              proxyGroups: const [],
-              rules: const [],
-              addedRules: const [],
-              defaultUA: 'FlClash-Test',
-              keepOverlay: keepOverlay,
-            ),
-          );
-
-      final kept = await build(keepOverlay: true);
-      expect(kept.overlay?['rules'], ['MATCH,DIRECT']);
-      expect(kept.overlay?['global-ua'], 'FlClash-Test');
-      expect((await build(keepOverlay: false)).overlay, isNull);
-    },
-  );
 
   test('makeRealProfileTask keeps safe mode off the host', () async {
     Future<YamlMap> build({required bool safeMode}) async {
@@ -629,28 +707,42 @@ void main() {
   );
 
   test(
-    'makeRealProfileTask leaves an open controller to config.patch',
+    'makeRealProfileTask writes the app secret over the profile one',
     () async {
-      final result = await makeRealProfileTask(
-        const MakeRealProfileState(
-          profilesPath: '/profiles',
-          profileId: 14,
-          rawConfig: {'secret': 'from-the-profile'},
-          realPatchConfig: PatchClashConfig(
-            externalController: ExternalControllerStatus.open,
-            secret: 'from-the-app',
+      Future<YamlMap> build(PatchClashConfig realPatchConfig) async {
+        final result = await makeRealProfileTask(
+          MakeRealProfileState(
+            profilesPath: '/profiles',
+            profileId: 14,
+            rawConfig: {'secret': 'from-the-profile'},
+            realPatchConfig: realPatchConfig,
+            appendSystemDns: false,
+            proxyGroups: const [],
+            rules: const [],
+            addedRules: const [],
+            defaultUA: 'FlClash-Test',
           ),
-          appendSystemDns: false,
-          proxyGroups: [],
-          rules: [],
-          addedRules: [],
-          defaultUA: 'FlClash-Test',
+        );
+        return loadYaml(result.yaml) as YamlMap;
+      }
+
+      final open = await build(
+        const PatchClashConfig(
+          externalController: ExternalControllerStatus.open,
+          secret: 'from-the-app',
         ),
       );
-      final config = loadYaml(result.yaml) as YamlMap;
+      expect(open['external-controller'], '127.0.0.1:9090');
+      expect(open['secret'], 'from-the-app');
 
-      expect(config['external-controller'], '');
-      expect(config['secret'], '');
+      final closed = await build(const PatchClashConfig());
+      expect(closed['secret'], '');
+      final missingSecret = await build(
+        const PatchClashConfig(
+          externalController: ExternalControllerStatus.open,
+        ),
+      );
+      expect(missingSecret['external-controller'], '');
     },
   );
 
@@ -725,7 +817,7 @@ void main() {
           expect(config['dns']['listen'], '0.0.0.0:53');
           expect(config['ntp']['write-to-system'], true);
         }
-        expect(config['external-controller'], '');
+        expect(config['external-controller'], safeMode ? '' : '127.0.0.1:9090');
       }
     },
   );
@@ -763,96 +855,6 @@ void main() {
             : {'enable': false},
       );
     }
-  });
-
-  group('sanitizeSubscriptionConfig', () {
-    const inbounds = <String, dynamic>{
-      'listeners': [
-        {'type': 'mixed', 'name': 'extra', 'port': 1234},
-      ],
-      'tunnels': ['tcp,0.0.0.0:1234,example.test:443,DIRECT'],
-      'ss-config': 'ss://cipher:password@:1234',
-      'vmess-config': 'vmess://uuid@:1234',
-      'tuic-server': {'enable': true, 'listen': '0.0.0.0:1234'},
-    };
-    const subscription = <String, dynamic>{
-      ...inbounds,
-      'tls': {
-        'custom-certificates': ['cert-a'],
-        'custom-certifactes': ['cert-b'],
-      },
-      'dns': {'enable': true, 'listen': '0.0.0.0:53'},
-      'ntp': {'enable': true, 'write-to-system': true},
-      'iptables': {'enable': true, 'inbound-interface': 'br-lan.10'},
-      'proxies': [
-        {'name': 'kept', 'type': 'direct'},
-      ],
-    };
-    const keptEitherWay = <String, dynamic>{
-      'dns': {'enable': true, 'listen': '0.0.0.0:53'},
-      'ntp': {'enable': true, 'write-to-system': false},
-      'iptables': {'enable': false},
-      'proxies': [
-        {'name': 'kept', 'type': 'direct'},
-      ],
-    };
-
-    test('takes the CAs and the inbounds, but keeps dns.listen', () {
-      final sanitized = sanitizeSubscriptionConfig(
-        subscription,
-        trustInbounds: false,
-      );
-
-      expect(sanitized.config, {
-        'listeners': <Object>[],
-        'tunnels': <Object>[],
-        'ss-config': '',
-        'vmess-config': '',
-        'tuic-server': {'enable': false},
-        ...keptEitherWay,
-      });
-      expect(sanitized.ignoredInbounds, 5);
-    });
-
-    test('leaves a trusted subscription its inbounds and nothing else', () {
-      final sanitized = sanitizeSubscriptionConfig(
-        subscription,
-        trustInbounds: true,
-      );
-
-      expect(sanitized.config, {...inbounds, ...keptEitherWay});
-      expect(sanitized.ignoredInbounds, 0);
-    });
-
-    test('counts every inbound that would have opened', () {
-      int ignored(Map<String, dynamic> config) => sanitizeSubscriptionConfig(
-        config,
-        trustInbounds: false,
-      ).ignoredInbounds;
-
-      expect(
-        ignored({
-          'listeners': [
-            {'name': 'a'},
-            {'name': 'b'},
-          ],
-          'tunnels': ['one', 'two', 'three'],
-        }),
-        5,
-      );
-      expect(
-        ignored({
-          'listeners': <Object>[],
-          'tunnels': null,
-          'ss-config': '',
-          'vmess-config': '',
-          'tuic-server': {'enable': false, 'listen': '0.0.0.0:1234'},
-          'iptables': {'enable': true},
-        }),
-        0,
-      );
-      expect(ignored({}), 0);
-    });
   });
 
   group('makeRealProfileTask interface-name mode', () {
@@ -905,37 +907,14 @@ void main() {
     });
   });
 
-  group('transparent ports', () {
-    test('follow what each platform can open', () {
-      expect(transparentPortsOf('linux'), (redir: true, tproxy: true));
-      expect(transparentPortsOf('android'), (redir: true, tproxy: true));
-      expect(transparentPortsOf('macos'), (redir: true, tproxy: false));
-      expect(transparentPortsOf('windows'), (redir: false, tproxy: false));
-    });
-
-    test('a port the platform cannot open is sent as 0 and kept', () {
-      const config = PatchClashConfig(redirPort: 7892, tproxyPort: 7894);
-      Map<String, dynamic> inbound(TransparentPorts ports) =>
-          inboundConfigOf(config, authentication: [], transparent: ports);
-
-      final all = inbound((redir: true, tproxy: true));
-      expect([all['redir-port'], all['tproxy-port']], [7892, 7894]);
-      final none = inbound((redir: false, tproxy: false));
-      expect([none['redir-port'], none['tproxy-port']], [0, 0]);
-      expect([config.redirPort, config.tproxyPort], [7892, 7894]);
-    });
-  });
-
   group('makeRealProfileTask network settings', () {
     Future<YamlMap> runWith(
       PatchClashConfig realPatchConfig,
       Map<String, dynamic> rawConfig, {
       List<MitmModuleSource> mitmModules = const [],
-      String? os,
     }) async {
       final result = await makeRealProfileTask(
         MakeRealProfileState(
-          os: os,
           profilesPath: '/profiles',
           profileId: 14,
           rawConfig: await decodeJSONTask<Map<String, dynamic>>(
@@ -953,9 +932,10 @@ void main() {
       return loadYaml(result.yaml) as YamlMap;
     }
 
-    test('tun leaves the stack and the rest to the profile', () async {
+    test('tun takes its stack from the settings and the rest from the '
+        'profile', () async {
       final config = await runWith(
-        const PatchClashConfig(tun: Tun(mtu: 1400)),
+        const PatchClashConfig(tun: Tun(stack: TunStack.gvisor, mtu: 1400)),
         {
           'tun': {
             'stack': 'system',
@@ -967,7 +947,7 @@ void main() {
       );
       final tun = config['tun'] as YamlMap;
 
-      expect(tun['stack'], 'system');
+      expect(tun['stack'], 'gvisor');
       expect(tun['auto-route'], true);
       expect(tun['mtu'], 1500);
       expect(tun['strict-route'], true);
@@ -1003,29 +983,6 @@ void main() {
       expect(config['disable-keep-alive'], true);
     });
 
-    group('a desktop backup with a bound interface and a routing mark', () {
-      const desktop = PatchClashConfig(
-        interfaceNameMode: InterfaceNameMode.custom,
-        interfaceName: 'en0',
-        routingMark: 6666,
-      );
-      const profile = {'interface-name': 'wlan0', 'routing-mark': 1};
-
-      test('binds and marks nothing on Android', () async {
-        final config = await runWith(desktop, profile, os: 'android');
-
-        expect(config['interface-name'], '');
-        expect(config['routing-mark'], 0);
-      });
-
-      test('keeps both on Linux', () async {
-        final config = await runWith(desktop, profile, os: 'linux');
-
-        expect(config['interface-name'], 'en0');
-        expect(config['routing-mark'], 6666);
-      });
-    });
-
     test('the mitm section is the app setting, never the profile', () async {
       final config = await runWith(
         const PatchClashConfig(mitm: Mitm(enable: true, hostname: ['a.com'])),
@@ -1059,125 +1016,36 @@ void main() {
       expect(mitm['ca-fingerprint'], 'AB:CD');
     });
 
-    test(
-      'modules are handed to the Core with their values and files',
-      () async {
-        final config = await runWith(
-          const PatchClashConfig(
-            mitm: Mitm(enable: true, hostname: ['-own.example.com']),
-          ),
-          {
-            'rules': ['MATCH,DIRECT'],
-          },
-          mitmModules: const [
-            MitmModuleSource(
-              name: '7',
-              path: 'modules/7.sgmodule',
-              arguments: {'Host': '*.example.com'},
-              attachments: {'own.js': 'ab12.js'},
-            ),
-            MitmModuleSource(name: '8', path: 'modules/8.plugin'),
-            MitmModuleSource(
-              name: '9',
-              path: 'modules/9.sgmodule',
-              enabled: false,
-            ),
-          ],
-        );
-        final mitm = config['mitm'] as YamlMap;
-
-        expect(mitm['hostname'], ['-own.example.com']);
-        expect(jsonDecode(jsonEncode(mitm['modules'])), [
-          {
-            'name': '7',
-            'path': 'modules/7.sgmodule',
-            'arguments': {'Host': '*.example.com'},
-            'attachments': {'own.js': 'ab12.js'},
-          },
-          {'name': '8', 'path': 'modules/8.plugin'},
-          {'name': '9', 'path': 'modules/9.sgmodule', 'enabled': false},
-        ]);
-        expect(mitm['module-language'], isA<String>());
-        expect(mitm, isNot(contains('module-policy')));
-        expect(config['rules'], ['MATCH,DIRECT']);
-      },
-    );
-
-    test('the module list goes only while MITM is on, empty or not', () async {
-      final on = await runWith(
-        const PatchClashConfig(mitm: Mitm(enable: true)),
-        const {},
-      );
-      expect((on['mitm'] as YamlMap)['modules'], isEmpty);
-      final off = await runWith(const PatchClashConfig(), const {});
-      expect(off['mitm'] as YamlMap, isNot(contains('modules')));
-    });
-
-    test('a module routes the TUN over the profile and the user', () async {
-      const module = MitmModuleSource(
-        name: '1',
-        path: 'modules/1.sgmodule',
-        network: {
-          'nameserver': {
-            'replace': true,
-            'before': ['9.9.9.9'],
-            'after': <String>[],
-          },
-          'routeAddress': ['172.16.0.0/12'],
-          'routeExcludeAddress': {
-            'replace': false,
-            'before': <String>[],
-            'after': ['10.0.0.0/8'],
-          },
-        },
-      );
-      Future<YamlMap> run(ProfileOverrides overrides) async {
-        final result = await makeRealProfileTask(
-          MakeRealProfileState(
-            profilesPath: '/profiles',
-            profileId: 14,
-            rawConfig: await decodeJSONTask<Map<String, dynamic>>(
-              jsonEncode({
-                'dns': {
-                  'enable': true,
-                  'nameserver': ['1.1.1.1'],
-                },
-                'tun': {
-                  'route-exclude-address': ['192.168.0.0/16'],
-                },
-                'rules': ['MATCH,DIRECT'],
-              }),
-            ),
-            realPatchConfig: const PatchClashConfig(mitm: Mitm(enable: true)),
-            appendSystemDns: false,
-            proxyGroups: const [],
-            rules: const [],
-            addedRules: const [],
-            defaultUA: 'FlClash-Test',
-            overrides: overrides,
-            mitmModules: const [module],
-          ),
-        );
-        return loadYaml(result.yaml) as YamlMap;
-      }
-
-      final config = await run(const ProfileOverrides());
-      expect(config['dns']['nameserver'], ['1.1.1.1']);
-      expect(config['tun']['route-exclude-address'], [
-        '192.168.0.0/16',
-        '10.0.0.0/8',
-      ]);
-      expect(config['tun']['route-address'], isNull);
-
-      final overridden = await run(
-        const ProfileOverrides(
-          tun: ProfileTun(routeExcludeAddress: ['100.64.0.0/10']),
-          tunOverrideKeys: {TunOverrideKey.routeExcludeAddress},
+    test('modules join the mitm lists and lead the rules', () async {
+      final config = await runWith(
+        const PatchClashConfig(
+          mitm: Mitm(enable: true, hostname: ['-own.example.com']),
         ),
+        {
+          'rules': ['MATCH,DIRECT'],
+        },
+        mitmModules: const [
+          MitmModuleSource(
+            content: '''
+#!arguments=Host:module.example.com
+[MITM]
+hostname = %APPEND% {{{Host}}}
+[URL Rewrite]
+^https://module _ reject
+[Rule]
+DOMAIN-SUFFIX,ads.example.com,REJECT
+''',
+            arguments: {'Host': '*.example.com'},
+          ),
+        ],
       );
-      expect(overridden['tun']['route-exclude-address'], [
-        '100.64.0.0/10',
-        '10.0.0.0/8',
+      final mitm = config['mitm'] as YamlMap;
+
+      expect(mitm['hostname'], ['-own.example.com', '*.example.com']);
+      expect(mitm['url-rewrite'], ['^https://module _ reject']);
+      expect(config['rules'], [
+        'DOMAIN-SUFFIX,ads.example.com,REJECT',
+        'MATCH,DIRECT',
       ]);
     });
 
@@ -1264,132 +1132,6 @@ void main() {
 
       expect(File(paths.legacyPath).existsSync(), isFalse);
       expect(File(paths.newPath).existsSync(), isFalse);
-    });
-  });
-
-  group('the tailnet setting', () {
-    Future<YamlMap> build(Tailscale tailscale) async {
-      final real = await makeRealProfileTask(
-        MakeRealProfileState(
-          profilesPath: '/profiles',
-          profileId: 12,
-          rawConfig: {
-            'proxies': [
-              {'name': 'node', 'type': 'direct'},
-            ],
-            'mesh': {
-              'tailscale': {'enable': true, 'auth-key': 'from-the-profile'},
-            },
-            'rules': ['MATCH,DIRECT'],
-          },
-          realPatchConfig: const PatchClashConfig(),
-          appendSystemDns: false,
-          proxyGroups: const [],
-          rules: const [],
-          addedRules: const [
-            Rule(
-              ruleAction: RuleAction.DOMAIN_SUFFIX,
-              content: 'ts.net',
-              ruleTarget: tailscaleOutbound,
-            ),
-          ],
-          defaultUA: 'FlClash-Test',
-          tailscale: tailscale,
-        ),
-      );
-      return loadYaml(real.yaml) as YamlMap;
-    }
-
-    test(
-      'Tailscale upstream only accepts static targets by category',
-      () async {
-        const excluded = [
-          '',
-          ' ',
-          'TAILSCALE',
-          'DIRECT',
-          'PASS',
-          'PASS-RULE',
-          'COMPATIBLE',
-          'REJECT',
-          'REJECT-DROP',
-          'REJECT-NO-DROP',
-          'REJECT-TINYGIF',
-          'REJECT-IMG',
-          'REJECT-DICT',
-          'REJECT-ARRAY',
-          'REJECT-200',
-          'REJECT-VIDEO',
-        ];
-        for (final explicit in [true, false]) {
-          final raw = {
-            'proxies': [
-              for (final name in [...excluded, 'GLOBAL', 'X'])
-                {'name': name, 'type': 'ss'},
-            ],
-            'proxy-groups': [
-              for (final name in [...excluded, if (explicit) 'GLOBAL', 'G'])
-                {'name': name, 'type': 'select'},
-            ],
-            'proxy-providers': {
-              'remote': {'type': 'file', 'path': 'x'},
-            },
-          };
-          final targets = tailnetProxiesOf(raw);
-          final built = await makeRealProfileTask(
-            MakeRealProfileState(
-              profilesPath: '/profiles',
-              profileId: 1,
-              rawConfig: raw,
-              realPatchConfig: const PatchClashConfig(),
-              appendSystemDns: false,
-              proxyGroups: const [],
-              rules: const [],
-              addedRules: const [],
-              defaultUA: 'test',
-              tailscale: const Tailscale(enable: true),
-              overrides: const ProfileOverrides(tailscaleDialerProxy: 'GLOBAL'),
-            ),
-          );
-          expect(targets.nodes, {'X': 'ss'});
-          expect(targets.groups, {
-            if (explicit) 'GLOBAL': 'select',
-            'G': 'select',
-          });
-          expect(built.via, explicit ? 'GLOBAL' : null);
-          expect(
-            loadYaml(built.yaml)['mesh']['tailscale']['dialer-proxy'],
-            built.via,
-          );
-        }
-      },
-    );
-
-    test('off leaves no mesh section and no rule that needs one', () async {
-      final config = await build(const Tailscale());
-
-      expect(config.containsKey('mesh'), isFalse);
-      expect(config['rules'], ['MATCH,DIRECT']);
-    });
-
-    test('on replaces the mesh section the profile brought', () async {
-      final config = await build(
-        const Tailscale(enable: true, hostname: 'laptop', acceptRoutes: true),
-      );
-
-      expect(config['mesh'], {
-        'tailscale': {
-          'enable': true,
-          'accept-routes': true,
-          'ephemeral': false,
-          'exit-node-allow-lan-access': false,
-          'hostname': 'laptop',
-        },
-      });
-      expect(config['rules'], [
-        'DOMAIN-SUFFIX,ts.net,TAILSCALE',
-        'MATCH,DIRECT',
-      ]);
     });
   });
 

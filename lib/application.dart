@@ -44,7 +44,7 @@ Widget buildManagerStack({
             child: HotKeyManager(child: ProxyManager(child: state)),
           ),
         )
-      : AndroidManager(child: state);
+      : AndroidManager(child: TileManager(child: state));
   return AppEnvManager(
     child: LocaleManager(child: ThemeManager(child: platformState)),
   );
@@ -86,19 +86,15 @@ class ApplicationState extends ConsumerState<Application> {
   void _initLink() {
     linkManager.initAppLinksListen((url) async {
       unawaited(window?.show());
-      final parsed = Uri.tryParse(url);
-      final shownUrl = parsed != null && parsed.userInfo.isNotEmpty
-          ? parsed.replace(userInfo: '***').toString()
-          : url;
-      final message = currentAppLocalizations.createProfileFromUrlTip(shownUrl);
-      final parts = message.split(shownUrl);
+      final message = currentAppLocalizations.createProfileFromUrlTip(url);
+      final parts = message.split(url);
       final res = await dialogs.showMessage(
         title: currentAppLocalizations.addProfile,
         message: TextSpan(
           children: [
             TextSpan(text: parts.first),
             TextSpan(
-              text: shownUrl,
+              text: url,
               style: TextStyle(
                 color: context.colorScheme.primary,
                 decoration: TextDecoration.underline,
@@ -118,7 +114,9 @@ class ApplicationState extends ConsumerState<Application> {
 
   void _autoUpdateProfilesTask() {
     _autoUpdateProfilesTaskTimer = Timer(const Duration(minutes: 20), () async {
+      await ref.read(profilesActionProvider.notifier).autoUpdateProfiles();
       await ref.read(resourcesActionProvider.notifier).autoUpdate();
+      await ref.read(mitmModulesActionProvider.notifier).autoUpdate();
       if (!mounted) {
         return;
       }

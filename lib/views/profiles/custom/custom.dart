@@ -180,14 +180,18 @@ class _CustomProfileViewState extends ConsumerState<CustomProfileView> {
         }
       }
       await _profilesAction.importCustomProfile(widget.profileId, config);
-      final count = config.skipped;
-      if (count > 0 && mounted) {
+      final dropped = [
+        if (config.droppedSubRules > 0)
+          appLocalizations.customImportDroppedSubRules(
+            config.droppedSubRules,
+            config.droppedSubRules.compact,
+          ),
+      ];
+      if (dropped.isNotEmpty && mounted) {
         unawaited(
           dialogs.showAlert(
             title: appLocalizations.import,
-            message: TextSpan(
-              text: appLocalizations.customImportSkipped(count),
-            ),
+            message: TextSpan(text: dropped.join('\n\n')),
           ),
         );
       }

@@ -16,6 +16,7 @@ Widget? _childOf(Widget widget) {
     HotKeyManager(:final child) => child,
     ProxyManager(:final child) => child,
     AndroidManager(:final child) => child,
+    TileManager(:final child) => child,
     AppStateManager(:final child) => child,
     CoreManager(:final child) => child,
     ConnectivityManager(:final child) => child,
@@ -76,6 +77,7 @@ void main() {
       LocaleManager,
       ThemeManager,
       AndroidManager,
+      TileManager,
       AppStateManager,
       CoreManager,
       ConnectivityManager,
@@ -105,7 +107,13 @@ void main() {
 
     expect(
       desktop,
-      isNot(anyOf(contains(AndroidManager), contains(VpnManager))),
+      isNot(
+        anyOf(
+          contains(AndroidManager),
+          contains(TileManager),
+          contains(VpnManager),
+        ),
+      ),
     );
   });
 

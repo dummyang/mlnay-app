@@ -1,5 +1,5 @@
-import 'package:fl_clash/core/core.dart';
-import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/features/features.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
@@ -9,27 +9,17 @@ import 'package:fl_clash/views/connection/requests.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_riverpod/misc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
-import '../helpers/core_mocks.dart';
-import '../helpers/fed_connection_book.dart';
 import '../helpers/test_app.dart';
+import '../helpers/core_connections.dart';
 
 void main() {
   late ProviderContainer container;
-  late FedConnectionBook book;
-
-  ProviderContainer newContainer([List<Override> overrides = const []]) {
-    book = FedConnectionBook();
-    return ProviderContainer(
-      overrides: [connectionBookProvider.overrideWithValue(book), ...overrides],
-    );
-  }
 
   setUp(() {
-    container = newContainer();
+    container = ProviderContainer();
     globalState.container = container;
   });
 
@@ -41,7 +31,7 @@ void main() {
     return List.generate(
       count,
       (index) => TrackerInfo(
-        id: index,
+        id: '$index',
         start: DateTime(2024),
         metadata: Metadata(
           network: 'tcp',
@@ -57,11 +47,9 @@ void main() {
 
   Future<void> pumpConnections(
     WidgetTester tester, {
-    required List<TrackerInfo> Function() openConnections,
+    required Future<List<TrackerInfo>> Function() connectionsReader,
     bool isPageActive = true,
   }) async {
-    book.feed = openConnections;
-    container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     tester.view.physicalSize = const Size(600, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -75,7 +63,7 @@ void main() {
         child: _TestApp(
           child: PageActivityScope(
             isActive: isPageActive,
-            child: const RequestsView(),
+            child: RequestsView(connectionsReader: connectionsReader),
           ),
         ),
       ),
@@ -88,7 +76,7 @@ void main() {
   ) async {
     final connections = buildConnections(100);
 
-    await pumpConnections(tester, openConnections: () => connections);
+    await pumpConnections(tester, connectionsReader: () async => connections);
     await tester.pump(const Duration(seconds: 1));
 
     final builtItems = find.byType(TrackerInfoItem).evaluate().length;
@@ -101,7 +89,7 @@ void main() {
       -800,
       scrollable: find
           .descendant(
-            of: find.byType(RecordMinuteList<int>),
+            of: find.byType(RecordMinuteList<String>),
             matching: find.byType(Scrollable),
           )
           .first,
@@ -117,19 +105,27 @@ void main() {
     'a row closes its own connection from its menu, and stays where it was, '
     'closed',
     (tester) async {
-      final mocks = coreMocks();
-      when(
-        () => mocks.api.closeConnections(ids: any(named: 'ids')),
-      ).thenAnswer((_) async {});
+      final core = _MockCoreHandlerInterface();
+      when(() => core.closeConnection(any())).thenAnswer((_) async {});
       container.dispose();
-      container = newContainer([
-        coreHandlerProvider.overrideWithValue(mocks.controller),
-      ]);
+      container = ProviderContainer(
+        overrides: [
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+        ],
+      );
       globalState.container = container;
       var connections = buildConnections(2);
+      var readCount = 0;
 
-      await pumpConnections(tester, openConnections: () => connections);
+      await pumpConnections(
+        tester,
+        connectionsReader: () async {
+          readCount++;
+          return connections;
+        },
+      );
       await tester.pump(const Duration(seconds: 1));
+      final reads = readCount;
 
       expect(find.byTooltip('Close connection'), findsNothing);
       await tester.longPress(find.textContaining('host-0.com'));
@@ -138,10 +134,11 @@ void main() {
       await tester.tap(find.text('Close connection'));
       await tester.pumpAndSettle();
 
-      verify(() => mocks.api.closeConnections(ids: [0])).called(1);
+      verify(() => core.closeConnection('0')).called(1);
+      expect(readCount, greaterThan(reads));
       await tester.pump(const Duration(seconds: 1));
       expect(find.textContaining('host-0.com'), findsOneWidget);
-      expect(container.read(requestsProvider)[0]!.isActive, isFalse);
+      expect(container.read(requestsProvider)['0']!.isActive, isFalse);
 
       await tester.longPress(find.textContaining('host-0.com'));
       await tester.pumpAndSettle();
@@ -151,63 +148,55 @@ void main() {
     },
   );
 
-  testWidgets('a failed close raises nothing', (tester) async {
-    final mocks = coreMocks();
+  testWidgets('a failed close still refreshes the list and raises nothing', (
+    tester,
+  ) async {
+    final core = _MockCoreHandlerInterface();
     when(
-      () => mocks.api.closeConnections(ids: any(named: 'ids')),
+      () => core.closeConnection(any()),
     ).thenAnswer((_) async => throw Exception('closed already'));
     container.dispose();
-    container = newContainer([
-      coreHandlerProvider.overrideWithValue(mocks.controller),
-    ]);
+    container = ProviderContainer(
+      overrides: [
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+      ],
+    );
     globalState.container = container;
-    await pumpConnections(tester, openConnections: () => buildConnections(2));
+    var readCount = 0;
+
+    await pumpConnections(
+      tester,
+      connectionsReader: () async {
+        readCount++;
+        return buildConnections(2);
+      },
+    );
     await tester.pump(const Duration(seconds: 1));
+    final reads = readCount;
 
     await tester.longPress(find.textContaining('host-0.com'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Close connection'));
     await tester.pumpAndSettle();
 
-    verify(() => mocks.api.closeConnections(ids: [0])).called(1);
+    verify(() => core.closeConnection('0')).called(1);
+    expect(readCount, greaterThan(reads));
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a Core that is not connected lists nothing, though its last '
-      'run left connections in the book', (tester) async {
-    final mocks = coreMocks();
+  testWidgets('a Core that is not connected is not asked and lists nothing', (
+    tester,
+  ) async {
+    final core = _MockCoreHandlerInterface();
     container.dispose();
-    container = newContainer([
-      coreHandlerProvider.overrideWithValue(mocks.controller),
-    ]);
+    container = ProviderContainer(
+      overrides: [
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+      ],
+    );
     globalState.container = container;
-    final status = container.read(coreStatusProvider.notifier);
-    status.value = CoreStatus.connected;
-    container
-        .read(connectionBookProvider)
-        .apply(
-          ConnectionsReset(
-            ConnectionSnapshot([
-              ConnectionInfo(
-                id: 1,
-                start: DateTime.utc(2026).millisecondsSinceEpoch,
-                network: 'tcp',
-                sourceIp: '127.0.0.1',
-                sourcePort: 50000,
-                destinationPort: 443,
-                host: 'stale.test',
-                inboundType: 'mixed',
-                chains: const ['Proxy'],
-                rule: 'MATCH',
-                upload: 0,
-                download: 0,
-              ),
-            ]),
-          ),
-        );
-    status.value = CoreStatus.disconnected;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
 
     await tester.pumpWidget(
@@ -217,10 +206,10 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
 
-    expect(find.textContaining('stale.test'), findsNothing);
-    expect(container.read(requestsProvider).length, 0);
+    registerConnectionsPresenter<ConnectionPoll>();
+    verifyNever(() => core.getConnectionsWith<ConnectionPoll>(any()));
     expect(find.byType(NullStatus), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -229,14 +218,14 @@ void main() {
   testWidgets('the list polls only while the page is active', (tester) async {
     var readCount = 0;
 
-    List<TrackerInfo> readConnections() {
+    Future<List<TrackerInfo>> readConnections() async {
       readCount++;
       return const [];
     }
 
     await pumpConnections(
       tester,
-      openConnections: readConnections,
+      connectionsReader: readConnections,
       isPageActive: false,
     );
     await tester.pump(const Duration(seconds: 3));
@@ -246,8 +235,11 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: const _TestApp(
-          child: PageActivityScope(isActive: true, child: RequestsView()),
+        child: _TestApp(
+          child: PageActivityScope(
+            isActive: true,
+            child: RequestsView(connectionsReader: readConnections),
+          ),
         ),
       ),
     );
@@ -263,8 +255,11 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: const _TestApp(
-          child: PageActivityScope(isActive: false, child: RequestsView()),
+        child: _TestApp(
+          child: PageActivityScope(
+            isActive: false,
+            child: RequestsView(connectionsReader: readConnections),
+          ),
         ),
       ),
     );
@@ -279,13 +274,13 @@ void main() {
   testWidgets('the list stops polling while the app is paused', (tester) async {
     var readCount = 0;
 
-    List<TrackerInfo> readConnections() {
+    Future<List<TrackerInfo>> readConnections() async {
       readCount++;
       return const [];
     }
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await pumpConnections(tester, openConnections: readConnections);
+    await pumpConnections(tester, connectionsReader: readConnections);
     await tester.pump();
 
     expect(readCount, 1);
@@ -321,3 +316,5 @@ class _TestApp extends StatelessWidget {
     );
   }
 }
+
+class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}

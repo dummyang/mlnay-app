@@ -6,12 +6,18 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../helpers/test_app.dart';
 
-ThemeData _theme(Brightness brightness) => ThemeData(
-  colorScheme: ColorScheme.fromSeed(
+ThemeData _theme(Brightness brightness) {
+  final colorScheme = ColorScheme.fromSeed(
     seedColor: const Color(0xFF2196F3),
     brightness: brightness,
-  ),
-);
+  );
+  return ThemeData(
+    colorScheme: colorScheme,
+    elevatedColorScheme: brightness == Brightness.dark
+        ? colorScheme.elevated
+        : null,
+  );
+}
 
 Color _floatingFill(ColorScheme colorScheme) =>
     SurfaceLevel.floatingOf(colorScheme).colorOf(colorScheme);
@@ -97,7 +103,7 @@ void main() {
     mode.value = ThemeMode.dark;
     await tester.pumpAndSettle();
 
-    final elevated = dark.elevated.colorScheme;
+    final elevated = dark.elevatedColorScheme!;
     expect(_floatingFill(elevated), isNot(_floatingFill(dark.colorScheme)));
     expect(fillOf(tester), _floatingFill(elevated));
   });

@@ -13,8 +13,6 @@ mod linux;
 mod macos;
 #[cfg(any(target_os = "linux", test))]
 mod screens;
-#[cfg(any(windows, test))]
-mod top_edge;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod unsupported;
 #[cfg(windows)]

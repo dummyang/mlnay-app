@@ -159,7 +159,6 @@ class MacosAppUpdate {
     if (got != want) {
       throw MacosUpdateException('the update is $got, not $want');
     }
-    await _run('codesign', ['--verify', '--deep', '--strict', staged]);
     await _run('xattr', ['-dr', 'com.apple.quarantine', staged]);
     return staged;
   }

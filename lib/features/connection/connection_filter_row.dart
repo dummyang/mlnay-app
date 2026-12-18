@@ -15,99 +15,45 @@ class ConditionFilterRow<T extends Object, S extends Enum>
     extends StatelessWidget {
   final ConditionFilterController<T, S> controller;
 
-  final bool statusTabs;
-
-  /// Off for a list that a status and its search narrow enough.
-  final bool addsConditions;
-
-  /// Beside the status, built again as it changes; null where none fits.
-  final Widget? Function(BuildContext context)? order;
-
-  const ConditionFilterRow({
-    super.key,
-    required this.controller,
-    this.statusTabs = false,
-    this.addsConditions = true,
-    this.order,
-  });
+  const ConditionFilterRow({super.key, required this.controller});
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: controller,
-      builder: (context, _) {
-        final order = this.order?.call(context);
-        return Padding(
-          padding: EdgeInsets.symmetric(horizontal: context.listInsets.margin),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 8,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                spacing: 8,
-                children: [
-                  Flexible(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        Flexible(
-                          child: statusTabs
-                              ? _StatusTabs(controller: controller)
-                              : _StatusMenuButton(controller: controller),
-                        ),
-                        ?order,
-                      ],
-                    ),
-                  ),
-                  if (addsConditions)
-                    TonalButtonTheme(
-                      size: TonalButtonSize.section,
-                      child: AppBarActionButton(
-                        data: IconButtonData(
-                          glyph: AppGlyphs.add,
-                          tooltip: context.appLocalizations.addCondition,
-                          onPressed: () => showConditionDialog<T>(
-                            context,
-                            controller: controller,
-                          ),
-                        ),
+      builder: (context, _) => Padding(
+        padding: EdgeInsets.symmetric(horizontal: context.listInsets.margin),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              spacing: 8,
+              children: [
+                Flexible(child: _StatusMenuButton(controller: controller)),
+                TonalButtonTheme(
+                  size: TonalButtonSize.section,
+                  child: AppBarActionButton(
+                    data: IconButtonData(
+                      glyph: AppGlyphs.add,
+                      tooltip: context.appLocalizations.addCondition,
+                      onPressed: () => showConditionDialog<T>(
+                        context,
+                        controller: controller,
                       ),
                     ),
-                ],
-              ),
-              if (addsConditions && ConditionBlock.showsFor(controller))
-                ConditionBlock<T>(controller: controller),
-            ],
-          ),
-        );
-      },
+                  ),
+                ),
+              ],
+            ),
+            if (ConditionBlock.showsFor(controller))
+              ConditionBlock<T>(controller: controller),
+          ],
+        ),
+      ),
     );
   }
-}
-
-Widget? connectionOrderButton(
-  BuildContext context,
-  ConnectionFilterController controller,
-) {
-  if (controller.orders.isEmpty) {
-    return null;
-  }
-  final appLocalizations = context.appLocalizations;
-  return _PickerButton(
-    label: controller.shownOrder.label(appLocalizations),
-    semanticsLabel: appLocalizations.sort,
-    menu: controller,
-    items: () => [
-      for (final order in controller.orders)
-        PopupMenuItem(
-          label: order.label(appLocalizations),
-          checked: order == controller.shownOrder,
-          onPressed: () => controller.order = order,
-        ),
-    ],
-  );
 }
 
 /// The status shown, with its count, opening a menu of the others.
@@ -121,68 +67,28 @@ class _StatusMenuButton<T extends Object, S extends Enum>
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller.counted,
-      builder: (context, _) => _PickerButton(
-        label: controller.labelOf(controller.status),
-        detail: _countOf(controller.status),
-        menu: Listenable.merge([controller, controller.counted]),
-        items: () => [
-          for (final status in controller.statuses)
-            PopupMenuItem(
-              label: controller.labelOf(status),
-              detail: _countOf(status),
-              checked: status == controller.status,
-              onPressed: () => controller.status = status,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A pill naming the choice, opening a menu of the choices.
-class _PickerButton extends StatelessWidget {
-  final String label;
-  final String? detail;
-  final String? semanticsLabel;
-
-  /// What the menu's items follow while it is open.
-  final Listenable menu;
-  final List<PopupMenuItem> Function() items;
-
-  const _PickerButton({
-    required this.label,
-    this.detail,
-    this.semanticsLabel,
-    required this.menu,
-    required this.items,
-  });
-
-  @override
-  Widget build(BuildContext context) {
     final secondary = context.colorScheme.onSurfaceVariant;
-    final detail = this.detail;
+    final style = AppTextStyle.subheadline.of(context).toTabular;
     return PopupAnchor(
       placement: PopupPlacement.overAnchorStart,
       targetBuilder: (open) => SizedBox(
         height: TonalButtonSize.section.button,
-        child: Semantics(
-          label: semanticsLabel,
-          child: Card(
-            shape: AppShape.full,
-            padding: const EdgeInsetsDirectional.only(
-              start: 14,
-              end: 10,
-            ).resolve(Directionality.of(context)),
-            onPressed: open,
-            child: Row(
+        child: Card(
+          shape: AppShape.full,
+          padding: const EdgeInsetsDirectional.only(
+            start: 14,
+            end: 10,
+          ).resolve(Directionality.of(context)),
+          onPressed: open,
+          child: ListenableBuilder(
+            listenable: controller.counted,
+            builder: (context, _) => Row(
               mainAxisSize: MainAxisSize.min,
               spacing: 6,
               children: [
                 Flexible(
                   child: Text(
-                    label,
+                    controller.labelOf(controller.status),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTextStyle.subheadline
@@ -190,15 +96,11 @@ class _PickerButton extends StatelessWidget {
                         .copyWith(color: context.colorScheme.onSurface),
                   ),
                 ),
-                if (detail != null)
-                  Text(
-                    detail,
-                    maxLines: 1,
-                    style: AppTextStyle.subheadline
-                        .of(context)
-                        .toTabular
-                        .copyWith(color: secondary),
-                  ),
+                Text(
+                  _countOf(controller.status),
+                  maxLines: 1,
+                  style: style.copyWith(color: secondary),
+                ),
                 GlyphIcon(AppGlyphs.picker, size: 16, color: secondary),
               ],
             ),
@@ -206,39 +108,17 @@ class _PickerButton extends StatelessWidget {
         ),
       ),
       popupBuilder: (_) => ListenableBuilder(
-        listenable: menu,
-        builder: (_, _) => PopupMenu(items: items()),
-      ),
-    );
-  }
-}
-
-class _StatusTabs<T extends Object, S extends Enum> extends StatelessWidget {
-  static const _tabWidth = 104.0;
-
-  final ConditionFilterController<T, S> controller;
-
-  const _StatusTabs({required this.controller});
-
-  @override
-  Widget build(BuildContext context) {
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxWidth: controller.statuses.length * _tabWidth,
-      ),
-      child: ListenableBuilder(
-        listenable: controller.counted,
-        builder: (context, _) => SegmentedControl<S>(
-          segments: [
+        listenable: Listenable.merge([controller, controller.counted]),
+        builder: (_, _) => PopupMenu(
+          items: [
             for (final status in controller.statuses)
-              (
-                status,
-                '${controller.labelOf(status)} '
-                    '${_grouped.format(controller.countOf(status))}',
+              PopupMenuItem(
+                label: controller.labelOf(status),
+                detail: _countOf(status),
+                checked: status == controller.status,
+                onPressed: () => controller.status = status,
               ),
           ],
-          value: controller.status,
-          onChanged: (status) => controller.status = status,
         ),
       ),
     );

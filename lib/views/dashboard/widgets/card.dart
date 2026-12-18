@@ -13,12 +13,18 @@ import 'package:prism_ui/shapes/shapes.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 EdgeInsets dashboardCardPadding(DashboardDensity density) => switch (density) {
-  DashboardDensity.standard => LargeCardInsets.wide,
+  DashboardDensity.standard => const EdgeInsets.symmetric(
+    horizontal: 22,
+    vertical: 20,
+  ),
   DashboardDensity.compact => const EdgeInsets.symmetric(
     horizontal: 20,
     vertical: 16,
   ),
-  DashboardDensity.mobile => LargeCardInsets.narrow,
+  DashboardDensity.mobile => const EdgeInsets.symmetric(
+    horizontal: 20,
+    vertical: 18,
+  ),
 };
 
 double dashboardCardRadius(DashboardDensity density) => density.isDesktop
@@ -52,11 +58,9 @@ class DashboardCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final density = DashboardDensityScope.of(context);
     final shape = AppShape.all(dashboardCardRadius(density));
-    final content = RepaintBoundary(
-      child: Padding(
-        padding: padding ?? dashboardCardPadding(density),
-        child: child,
-      ),
+    final content = Padding(
+      padding: padding ?? dashboardCardPadding(density),
+      child: child,
     );
     final onTap = this.onTap;
     final color = DashboardColors.of(context).card;
@@ -188,7 +192,6 @@ class DashboardCardHeader extends StatelessWidget {
     this.leading = const [],
     this.trailing = const [],
     this.chevron = false,
-    this.scalesDown = false,
   });
 
   static const height = 24.0;
@@ -201,10 +204,6 @@ class DashboardCardHeader extends StatelessWidget {
   final List<Widget> leading;
   final List<Widget> trailing;
   final bool chevron;
-
-  /// A title and [leading] too wide for the row shrink together, where
-  /// otherwise the title alone is cut short.
-  final bool scalesDown;
 
   @override
   Widget build(BuildContext context) {
@@ -224,8 +223,7 @@ class DashboardCardHeader extends StatelessWidget {
           color: colorScheme.onSurfaceVariant,
         ),
     ];
-    Widget start = Row(
-      mainAxisSize: scalesDown ? MainAxisSize.min : MainAxisSize.max,
+    final start = Row(
       spacing: 8,
       children: [
         Flexible(
@@ -239,13 +237,6 @@ class DashboardCardHeader extends StatelessWidget {
         ...leading,
       ],
     );
-    if (scalesDown) {
-      start = FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: AlignmentDirectional.centerStart,
-        child: start,
-      );
-    }
     return SizedBox(
       height: (mobile ? 26 : height) * scale,
       child: Row(
@@ -352,7 +343,7 @@ class DashboardCappedRow extends StatelessWidget {
   }
 }
 
-enum DashboardChipTone { idle, ok, warn, error }
+enum DashboardChipTone { idle, ok, warn }
 
 class DashboardChip extends StatelessWidget {
   const DashboardChip({
@@ -374,12 +365,8 @@ class DashboardChip extends StatelessWidget {
     final colors = DashboardColors.of(context);
     final (background, foreground) = switch (tone) {
       DashboardChipTone.idle => (colors.tone, colorScheme.onSurfaceVariant),
-      DashboardChipTone.ok => (colors.okFill, colors.onOkFill),
-      DashboardChipTone.warn => (colors.warnFill, colors.onWarnFill),
-      DashboardChipTone.error => (
-        colorScheme.errorFill,
-        colorScheme.onErrorFill,
-      ),
+      DashboardChipTone.ok => (colors.okContainer, colors.onOkContainer),
+      DashboardChipTone.warn => (colors.warnContainer, colors.onWarnContainer),
     };
     return Container(
       height: large ? 28 : 24,
@@ -397,16 +384,13 @@ class DashboardChip extends StatelessWidget {
               ),
               child: const SizedBox.square(dimension: 6),
             ),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppTextStyle.caption1
-                  .of(context, emphasized: true)
-                  .toTabular
-                  .copyWith(color: foreground),
-            ),
+          Text(
+            label,
+            maxLines: 1,
+            style: AppTextStyle.caption1
+                .of(context, emphasized: true)
+                .toTabular
+                .copyWith(color: foreground),
           ),
         ],
       ),
@@ -462,18 +446,29 @@ class ShapeBadge extends StatelessWidget {
     required this.shape,
     required this.color,
     required this.size,
+    this.rotation = 0,
+    this.ring,
     this.child,
   });
 
   final RoundedPolygon shape;
   final Color color;
   final double size;
+
+  /// Turns the shape alone, leaving [child] upright.
+  final double rotation;
+  final BorderSide? ring;
   final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      painter: ShapePainter(path: shapePathOf(shape), color: color),
+      painter: ShapePainter(
+        path: shapePathOf(shape),
+        color: color,
+        rotation: rotation,
+        ring: ring,
+      ),
       child: SizedBox.square(
         dimension: size,
         child: child == null ? null : Center(child: child),
@@ -489,23 +484,39 @@ Path shapePathOf(RoundedPolygon shape) => _shapePaths[shape] ??= shape.toPath();
 /// Paints a path laid out in the unit square, the space [MaterialShapes]
 /// are normalized to.
 class ShapePainter extends CustomPainter {
-  const ShapePainter({required this.path, required this.color});
+  const ShapePainter({
+    required this.path,
+    required this.color,
+    this.rotation = 0,
+    this.ring,
+  });
 
   final Path path;
   final Color color;
+  final double rotation;
+  final BorderSide? ring;
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas
       ..save()
+      ..translate(size.width / 2, size.height / 2)
+      ..rotate(rotation)
       ..scale(size.width, size.height)
-      ..drawPath(path, Paint()..color = color)
-      ..restore();
+      ..translate(-0.5, -0.5)
+      ..drawPath(path, Paint()..color = color);
+    if (ring case final ring?) {
+      strokeUnitShape(canvas, path, size.width, ring);
+    }
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(ShapePainter oldDelegate) =>
-      oldDelegate.path != path || oldDelegate.color != color;
+      oldDelegate.path != path ||
+      oldDelegate.color != color ||
+      oldDelegate.rotation != rotation ||
+      oldDelegate.ring != ring;
 }
 
 /// Strokes [side] along a unit-square [path] drawn at [extent], placing it by

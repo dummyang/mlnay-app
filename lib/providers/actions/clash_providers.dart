@@ -11,40 +11,40 @@ class ClashProvidersAction extends _$ClashProvidersAction {
     ClashProvider provider, {
     ClashProvider? previous,
     List<int>? content,
+    bool refresh = false,
   }) async {
     final before = await _stored(provider.id);
     final download =
-        provider.isRemote && provider.fileName != previous?.fileName;
-    final read = switch (content) {
-      final content? => await _writeContent(provider, content),
-      null when download => provider.withInfo(await _download(provider)),
+        provider.isRemote &&
+        (refresh || provider.fileName != previous?.fileName);
+    final compiled = switch (content) {
+      final content? => await _compileContent(provider, content),
+      null when download => await _compile(provider, download: true),
       null => provider,
     };
     final latest = before == null ? null : await _stored(provider.id);
     if (before != null &&
         (latest == null || latest.fileName != before.fileName)) {
-      if (latest?.fileName != read.fileName) {
-        unawaited(_clearCache(read));
+      if (latest?.fileName != compiled.fileName) {
+        unawaited(_clearCache(compiled));
       }
-      return latest ?? read;
+      return latest ?? compiled;
     }
     final next = switch ((before, latest)) {
       (final before?, final latest?) => latest.copyWith(
-        label: read.label == before.label ? latest.label : read.label,
-        url: read.url,
-        behavior: read.behavior,
-        format: read.format,
+        label: compiled.label == before.label ? latest.label : compiled.label,
+        url: compiled.url,
+        behavior: compiled.behavior,
+        format: compiled.format,
       ),
-      _ => read,
+      _ => compiled,
     };
     ref.read(clashProvidersProvider.notifier).put(next);
     if (previous != null && previous.fileName != next.fileName) {
       unawaited(_clearCache(previous));
     }
     final reread = content != null || download;
-    if (reread &&
-        next.label == before?.label &&
-        next.fileName == before?.fileName) {
+    if (reread && next == before) {
       unawaited(_reloadIfReferenced(next));
     } else {
       unawaited(
@@ -65,13 +65,24 @@ class ClashProvidersAction extends _$ClashProvidersAction {
     return rows.where((item) => item.id == id).firstOrNull;
   }
 
-  Future<RuleSetInfo> _download(ClashProvider provider) async {
+  Future<ClashProvider> _compile(
+    ClashProvider provider, {
+    bool download = false,
+  }) async {
     // Made here, or a Core running as root would create it as its own.
     await File(await provider.path).parent.create(recursive: true);
-    return _core.api.inspectRules(provider.fileName, url: provider.url);
+    final info = await _core.compileRuleSet(
+      provider.fileName,
+      url: download ? provider.url : '',
+    );
+    final next = provider.withInfo(info);
+    if (!next.isCompiled) {
+      await File(await next.compiledPath).safeDelete();
+    }
+    return next;
   }
 
-  Future<ClashProvider> _writeContent(
+  Future<ClashProvider> _compileContent(
     ClashProvider provider,
     List<int> content,
   ) async {
@@ -79,11 +90,17 @@ class ClashProvidersAction extends _$ClashProvidersAction {
     final staged = await appPath.getProviderCachePath(stagedName);
     try {
       await File(staged).safeWriteAsBytes(content);
-      final next = provider.withInfo(await _core.api.inspectRules(stagedName));
+      final next = provider.withInfo(await _core.compileRuleSet(stagedName));
+      if (next.isCompiled) {
+        await File('$staged.mrs').rename(await next.compiledPath);
+      } else {
+        await File(await next.compiledPath).safeDelete();
+      }
       await File(staged).rename(await next.path);
       return next;
     } finally {
       await File(staged).safeDelete();
+      await File('$staged.mrs').safeDelete();
     }
   }
 
@@ -96,54 +113,45 @@ class ClashProvidersAction extends _$ClashProvidersAction {
       return null;
     }
     for (final provider in await database.clashProvidersDao.query().get()) {
-      if (provider.isRemote && await provider.path == path) {
+      if (provider.isRemote && await provider.corePath == path) {
         return provider;
       }
     }
     return null;
   }
 
-  Future<void> refreshProvider(ClashProvider provider) async {
-    final saved = await syncRemote(provider);
-    if (saved != null) unawaited(_reloadIfReferenced(saved));
-  }
-
-  Future<ClashProvider?> syncRemote(ClashProvider provider) async {
-    final info = await _download(provider);
-    final saved = await database.clashProvidersDao.refresh(provider, info);
-    if (saved == null) await _clearCache(provider);
-    return saved;
-  }
-
-  /// Backups leave remote sets out.
-  Future<ClashProvider> prepare(ClashProvider provider) async {
-    if (await File(await provider.path).exists()) {
-      await _dropLegacyCompiled(provider);
-      return provider;
+  /// Returns false when the set changed shape, which only a reapply loads.
+  Future<bool> syncRemote(ClashProvider provider) async {
+    final next = await _compile(provider, download: true);
+    if (next == provider) {
+      return true;
     }
-    if (!provider.isRemote) {
+    await database.clashProviders.put(next.toCompanion());
+    unawaited(applyIfReferenced(ProviderKind.rule, {next.label}, force: true));
+    return false;
+  }
+
+  /// Backups leave remote sets out and older sets have no mrs yet.
+  Future<ClashProvider> prepare(ClashProvider provider) async {
+    if (await File(await provider.corePath).exists()) {
       return provider;
     }
     try {
-      return await syncRemote(provider) ?? provider;
+      final next = await _compile(
+        provider,
+        download:
+            provider.isRemote && !await File(await provider.path).exists(),
+      );
+      if (next != provider) {
+        await database.clashProviders.put(next.toCompanion());
+      }
+      return next;
     } catch (e) {
       commonPrint.log(
         'prepare rule set ${provider.label}: $e',
         logLevel: LogLevel.warning,
       );
       return provider;
-    }
-  }
-
-  /// The Core never reads it, so a failure must not keep the config from building.
-  Future<void> _dropLegacyCompiled(ClashProvider provider) async {
-    try {
-      await File(await provider.legacyCompiledPath).safeDelete();
-    } on FileSystemException catch (e) {
-      commonPrint.log(
-        'drop old mrs of ${provider.label}: $e',
-        logLevel: LogLevel.warning,
-      );
     }
   }
 
@@ -178,7 +186,7 @@ class ClashProvidersAction extends _$ClashProvidersAction {
 
   Future<void> _clearCache(ClashProvider provider) async {
     await File(await provider.path).safeDelete();
-    await File(await provider.legacyCompiledPath).safeDelete();
+    await File(await provider.compiledPath).safeDelete();
   }
 
   Future<bool> _isReferenced(
@@ -242,7 +250,7 @@ class ClashProvidersAction extends _$ClashProvidersAction {
       return;
     }
     try {
-      await _core.api.updateProvider(provider.label);
+      await _core.updateExternalProvider(provider.label);
       return;
     } catch (error) {
       commonPrint.log(

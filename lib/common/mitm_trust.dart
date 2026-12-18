@@ -6,18 +6,12 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
+import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart';
-
-import 'app_localizations.dart';
-import 'exception.dart';
-import 'file.dart';
-import 'linux_elevation.dart';
-import 'print.dart';
-import 'system.dart';
 
 /// The name of the leaf the Core signs for a trust store to verify.
 const mitmCheckHost = 'mitm-check.flclash.invalid';
@@ -106,13 +100,11 @@ String mitmSha1Hex(MitmCertificate ca) =>
 String mitmSha256Hex(MitmCertificate ca) =>
     ca.fingerprint.replaceAll(':', '').toUpperCase();
 
-/// Writes [content] into a directory of its own, removed with it after use.
 typedef TempFileWriter = Future<String> Function(String content);
 
 Future<String> _writeTempFile(String content) async {
-  final dir = await Directory.systemTemp.createTemp('flclash-ca-');
-  final file = File(join(dir.path, 'cert.pem'));
-  await file.writeAsString(content);
+  final file = File(await appPath.tempFilePath);
+  await file.safeWriteAsString(content);
   return file.path;
 }
 
@@ -125,7 +117,7 @@ Future<T> _withTempFile<T>(
   try {
     return await use(path);
   } finally {
-    await File(path).parent.safeDelete(recursive: true);
+    await File(path).safeDelete();
   }
 }
 

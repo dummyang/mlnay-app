@@ -204,19 +204,19 @@ List<TimelineEvent> trackerTimelineEvents(
       at: at(timing?.dialEnd ?? timing?.connected),
       mark: failure != null ? RailMark.error : RailMark.step,
     ),
-    if (metadata.mitm)
+    if (rsFeature && metadata.mitm)
       TimelineEvent(
         kind: appLocalizations.decryption,
         title: appLocalizations.connectionsDecrypted,
         at: at(timing?.decrypted),
       ),
-    if (metadata.mitmRefused)
+    if (rsFeature && metadata.mitmRefused)
       TimelineEvent(
         kind: appLocalizations.decryption,
         title: appLocalizations.mitmCertificateRefused,
         mark: RailMark.error,
       ),
-    if (first != null && latest != null)
+    if (rsFeature && first != null && latest != null)
       TimelineEvent(
         kind: 'HTTP',
         title: appLocalizations.httpRequestCount(exchanges.length),
@@ -287,7 +287,7 @@ class TrackerTimeline extends ConsumerWidget {
           )
         : null;
     var exchanges = const <MitmExchangeSummary>[];
-    if (onOpenRequests != null) {
+    if (rsFeature && onOpenRequests != null) {
       exchanges =
           ref.watch(mitmExchangesProvider(trackerInfo.id)).value?.exchanges ??
           const [];

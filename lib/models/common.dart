@@ -164,7 +164,7 @@ abstract class ConnectionEnd with _$ConnectionEnd {
 @freezed
 abstract class TrackerInfo with _$TrackerInfo {
   const factory TrackerInfo({
-    required int id,
+    required String id,
     @Default(0) int upload,
     @Default(0) int download,
     required DateTime start,
@@ -189,6 +189,18 @@ abstract class TrackerInfo with _$TrackerInfo {
       _$TrackerInfoFromJson(json);
 }
 
+/// Reads the Core's `getConnections` answer.
+List<TrackerInfo> trackerInfosOf(Object? data) {
+  final connections = data is Map ? data['connections'] : null;
+  if (connections is! List) {
+    return const [];
+  }
+  return [
+    for (final item in connections.whereType<Map>())
+      TrackerInfo.fromJson(Map<String, Object?>.from(item)),
+  ];
+}
+
 typedef RequestTraffic = ({int upload, int download});
 
 extension TrackerInfoExt on TrackerInfo {
@@ -204,6 +216,15 @@ extension TrackerInfoExt on TrackerInfo {
       return host;
     }
     return metadata.destinationIP;
+  }
+
+  String get progressText {
+    final process = metadata.process;
+    final uid = metadata.uid;
+    if (uid != 0) {
+      return '$process($uid)'.trim();
+    }
+    return process.trim();
   }
 
   String get ruleText => rulePayload.isNotEmpty ? '$rule($rulePayload)' : rule;
@@ -622,7 +643,7 @@ extension GroupExt on Group {
 
   /// A saved pick outlives a subscription update that renames or drops it.
   bool _isMember(String proxyName) =>
-      all.isEmpty || isGroupMember(this, proxyName);
+      all.isEmpty || all.any((proxy) => proxy.name == proxyName);
 }
 
 @freezed
@@ -822,6 +843,20 @@ extension ScriptExt on Script {
   Future<FileInfo?> get fileInfo async => File(await path).getFileInfo();
 
   Future<String?> get content async => readTextFileTask(await path);
+
+  Future<Script> save(String content) async {
+    final file = File(await path);
+    if (!await file.exists()) {
+      await file.create(recursive: true);
+    }
+    await file.writeAsString(content);
+    return copyWith(lastUpdateTime: DateTime.now());
+  }
+
+  Future<Script> update() async {
+    final response = await request.getTextResponseForUrl(url!);
+    return save(response.data ?? '');
+  }
 }
 
 @freezed
@@ -856,9 +891,7 @@ abstract class MitmModule with _$MitmModule {
 extension MitmModuleExt on MitmModule {
   bool get isRemote => url != null;
 
-  static String fileNameOf(int id) => '$id.txt';
-
-  String get fileName => fileNameOf(id);
+  String get fileName => '$id.txt';
 
   String get updatingKey => 'mitm_module_$id';
 
@@ -900,10 +933,15 @@ extension ClashProviderExt on ClashProvider {
   /// An mrs set is a zstd stream, which no text editor can round-trip.
   bool get isTextContent => format != RuleProviderFormat.mrs;
 
+  /// [format] is the source's; classical rules have no mrs form.
+  bool get isCompiled =>
+      isTextContent && behavior != RuleProviderBehavior.classical;
+
   Future<String> get path => appPath.getProviderCachePath(fileName);
 
-  /// Where older builds compiled the copy they handed the Core.
-  Future<String> get legacyCompiledPath async => '${await path}.mrs';
+  Future<String> get compiledPath async => '${await path}.mrs';
+
+  Future<String> get corePath => isCompiled ? compiledPath : path;
 
   Future<FileInfo?> get fileInfo async => File(await path).getFileInfo();
 
@@ -911,9 +949,13 @@ extension ClashProviderExt on ClashProvider {
     return copyWith(behavior: info.behavior, format: info.format);
   }
 
-  /// The Core reads behavior and format from the content.
   Map<String, dynamic> definition(String path) {
-    return {'type': 'file', 'path': path};
+    return {
+      'type': 'file',
+      'path': path,
+      'behavior': behavior.name,
+      'format': isCompiled ? RuleProviderFormat.mrs.name : format.name,
+    };
   }
 }
 
@@ -1059,6 +1101,27 @@ bool _isHttpUrl(String value) {
 abstract class DelayState with _$DelayState {
   const factory DelayState({required int delay, required bool group}) =
       _DelayState;
+}
+
+extension DelayStateExt on DelayState {
+  int get priority {
+    if (delay > 0) return 0;
+    if (delay == 0) return 1;
+    if (delay == delayTimedOutValue) return 2;
+    return 3;
+  }
+
+  int compareTo(DelayState other) {
+    if (priority != other.priority) {
+      return priority.compareTo(other.priority);
+    }
+    if (delay != other.delay) {
+      return delay.compareTo(other.delay);
+    }
+    if (group && !other.group) return -1;
+    if (!group && other.group) return 1;
+    return 0;
+  }
 }
 
 @freezed

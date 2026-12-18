@@ -60,7 +60,7 @@ List<PopupMenuItem> trackerDetailMenuItems(
       appLocalizations.copySummary,
       trackerSummaryText(appLocalizations, trackerInfo),
     ),
-    if (mitmChange != null)
+    if (rsFeature && mitmChange != null)
       PopupMenuItem(
         glyph: AppGlyphs.lock,
         label: mitmChange.title,

@@ -14,7 +14,6 @@ import 'src/package/manifest.dart';
 import 'src/package/release_contract.dart';
 import 'src/package/steps.dart';
 import 'src/package/tools.dart';
-import 'src/package/tsnet_pin.dart';
 import 'src/package/version.dart';
 import 'src/package/windows.dart';
 
@@ -44,8 +43,7 @@ ArgParser createPackageArgParser() {
       allowed: ['arm64', 'armv7', 'amd64', 'universal'],
       help:
           'Android ABIs (default: arm64, armv7 and amd64). On the desktop, '
-          'the host architecture; macOS also builds the other one, Linux and '
-          'Windows only plan it with --dry-run.',
+          'the host architecture; another one only with --dry-run.',
     )
     ..addOption(
       'tag',
@@ -99,7 +97,6 @@ ReleaseArch hostArch() {
 
 ReleaseArch desktopArch(
   List<ReleaseArch> requested, {
-  required ReleaseOs os,
   required ReleaseArch? host,
   required bool dryRun,
 }) {
@@ -112,7 +109,7 @@ ReleaseArch desktopArch(
     );
   }
   final arch = requested.firstOrNull ?? host ?? ReleaseArch.amd64;
-  if (arch != host && os != ReleaseOs.macos && !dryRun) {
+  if (arch != host && !dryRun) {
     throw PackageError(
       'this host builds ${host?.name}; ${arch.name} only plans with --dry-run',
     );
@@ -180,9 +177,6 @@ List<Step> planBuild(
       Directory(context.outputDirectory).createSync(recursive: true);
     }),
   ];
-  final environment = context.os == ReleaseOs.macos
-      ? macosBuildEnvironment(context.arch)
-      : const <String, String>{};
   final hasUniversal = androidArches.contains(ReleaseArch.universal);
   final splitArches = androidArches
       .where((arch) => arch != ReleaseArch.universal)
@@ -197,7 +191,6 @@ List<Step> planBuild(
           verbose: verbose,
         ),
         workingDirectory: context.root,
-        environment: environment,
       ),
     );
   }
@@ -210,8 +203,6 @@ List<Step> planBuild(
       ),
     );
   }
-  if (context.os == ReleaseOs.macos) steps.add(verifyMacosSlice(context));
-  if (verifyTsnetPin(context) case final task?) steps.add(task);
   return steps;
 }
 
@@ -275,7 +266,6 @@ Future<int> _package(ArgResults results) async {
       ? ReleaseArch.universal
       : desktopArch(
           arches,
-          os: os,
           host: os == host ? hostArch() : null,
           dryRun: dryRun,
         );
@@ -284,6 +274,7 @@ Future<int> _package(ArgResults results) async {
     root: root,
     os: os,
     arch: arch,
+    line: detectReleaseLine(root),
     version: resolved.version,
     channel: env,
     commit: resolved.commit,
@@ -312,7 +303,7 @@ Future<int> _package(ArgResults results) async {
   if (dryRun) {
     stdout
       ..writeln(
-        'version ${context.version}, '
+        'line ${context.line.name}, version ${context.version}, '
         'channel $env, commit ${context.commit}'
         '${resolved.tag == null ? '' : ', tag ${resolved.tag}'}',
       )

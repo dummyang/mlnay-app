@@ -18,14 +18,3 @@ pub fn register_url_scheme(scheme: String, executable: String) -> bool {
 pub fn read_local_machine_dword(key: String, value: String) -> Option<u32> {
     crate::launch::read_local_machine_dword(&key, &value)
 }
-
-/// A `REG_EXPAND_SZ` value comes back as stored, unexpanded.
-#[frb(sync)]
-pub fn read_local_machine_string(key: String, value: String) -> Option<String> {
-    crate::launch::read_local_machine_string(&key, &value)
-}
-
-#[frb(sync)]
-pub fn program_files_dir() -> Option<String> {
-    crate::launch::program_files_dir()
-}

@@ -19,8 +19,12 @@ class ResourcesAction extends _$ResourcesAction {
       provider.updatingKey,
       () => ref
           .read(clashProvidersActionProvider.notifier)
-          .refreshProvider(provider),
+          .putProvider(provider, previous: provider, refresh: true),
     );
+  }
+
+  Future<void> updateScript(Script script) {
+    return ref.read(scriptsActionProvider.notifier).updateScript(script);
   }
 
   Future<void> _track(String key, Future<Object?> Function() task) async {
@@ -91,13 +95,9 @@ class ResourcesAction extends _$ResourcesAction {
           ),
       for (final script in scripts)
         if (script.url != null)
-          update(
-            script.updatingKey,
-            script.label,
-            () => ref.read(scriptsActionProvider.notifier).updateScript(script),
-          ),
+          update(script.updatingKey, script.label, () => updateScript(script)),
       for (final module in modules)
-        if (module.isRemote)
+        if (rsFeature && module.isRemote)
           update(
             module.updatingKey,
             module.name,
@@ -110,64 +110,24 @@ class ResourcesAction extends _$ResourcesAction {
   }
 
   /// Geo files are left to the Core, which reads the same two settings.
-  Future<void> autoUpdate() => _autoUpdate(_due());
-
-  /// Fetches the module files a restore or a disabled MITM left missing.
-  Future<void> autoUpdateModules() => _autoUpdate(_dueModules());
-
-  Future<void> _autoUpdate(
-    Stream<(String, Future<void> Function())> due,
-  ) async {
-    if (_autoUpdating) {
+  Future<void> autoUpdate() async {
+    final setting = ref.read(patchClashConfigProvider);
+    if (!setting.geoAutoUpdate || _autoUpdating) {
       return;
     }
     _autoUpdating = true;
     try {
-      await for (final (label, update) in due) {
-        try {
-          await update();
-        } catch (e) {
-          commonPrint.log(
-            'auto update $label: ${compactError(e)}',
-            logLevel: LogLevel.warning,
-          );
-        }
-      }
-    } finally {
-      _autoUpdating = false;
-    }
-  }
-
-  /// A resource is read when its turn comes, after the ones before it have
-  /// downloaded, so one deleted or refreshed meanwhile is not fetched again.
-  Stream<(String, Future<void> Function())> _due() async* {
-    final profiles = ref.read(profilesActionProvider.notifier);
-    for (final id in [
-      for (final profile in ref.read(profilesProvider)) profile.id,
-    ]) {
-      final profile = ref.read(profilesProvider).getProfile(id);
-      if (profile != null &&
-          profile.type == ProfileType.url &&
-          profile.autoUpdate &&
-          (profile.lastUpdateDate
-                  ?.add(profile.autoUpdateDuration)
-                  .isBeforeNow ??
-              true)) {
-        yield (profile.realLabel, () => profiles.updateProfile(profile));
-      }
-    }
-    if (ref.read(patchClashConfigProvider).geoAutoUpdate) {
+      final interval = Duration(hours: setting.geoUpdateInterval);
+      bool isDue(DateTime? lastUpdateTime) =>
+          lastUpdateTime?.add(interval).isBeforeNow ?? true;
       for (final iconSet in await database.iconSetsDao.query().get()) {
-        if (iconSet.isRemote && _isDue(iconSet.lastUpdateTime)) {
-          yield (iconSet.name, () => updateIconSet(iconSet));
+        if (iconSet.isRemote && isDue(iconSet.lastUpdateTime)) {
+          await _tryUpdate(iconSet.name, () => updateIconSet(iconSet));
         }
       }
-      final scripts = ref.read(scriptsActionProvider.notifier);
-      for (final id
-          in await database.scriptsDao.query().map((s) => s.id).get()) {
-        final script = await database.scriptsDao.get(id).getSingleOrNull();
-        if (script?.url != null && _isDue(script!.lastUpdateTime)) {
-          yield (script.label, () => scripts.updateScript(script));
+      for (final script in await database.scriptsDao.query().get()) {
+        if (script.url != null && isDue(script.lastUpdateTime)) {
+          await _tryUpdate(script.label, () => updateScript(script));
         }
       }
       for (final provider in await database.clashProvidersDao.query().get()) {
@@ -175,42 +135,22 @@ class ResourcesAction extends _$ResourcesAction {
           break;
         }
         if (provider.isRemote &&
-            _isDue((await provider.fileInfo)?.lastModified)) {
-          yield (provider.label, () => updateRuleProvider(provider));
+            isDue((await provider.fileInfo)?.lastModified)) {
+          await _tryUpdate(provider.label, () => updateRuleProvider(provider));
         }
       }
+    } finally {
+      _autoUpdating = false;
     }
-    yield* _dueModules();
   }
 
-  bool _isDue(DateTime? lastUpdateTime) {
-    final setting = ref.read(patchClashConfigProvider);
-    final interval = Duration(hours: setting.geoUpdateInterval);
-    return setting.geoAutoUpdate &&
-        (lastUpdateTime?.add(interval).isBeforeNow ?? true);
-  }
-
-  Stream<(String, Future<void> Function())> _dueModules() async* {
-    if (!ref.read(patchClashConfigProvider).mitm.enable) {
-      return;
-    }
-    final modules = ref.read(mitmModulesActionProvider.notifier);
-    for (final id
-        in await database.mitmModulesDao.query().map((m) => m.id).get()) {
-      if (!ref.mounted) return;
-      final module = await database.mitmModulesDao.get(id).getSingleOrNull();
-      if (module == null || !module.isRemote) continue;
-      // A remote module whose file is gone is fetched again whatever its age.
-      final due = _isDue(module.lastUpdateTime);
-      if (!due && await File(await modules._pathOf(module)).exists()) continue;
-      yield (
-        module.name,
-        () async {
-          final updated = await modules.updateModule(module);
-          if (due && updated != null && updated.enabled) {
-            await modules.fetchResources(updated);
-          }
-        },
+  Future<void> _tryUpdate(String label, Future<void> Function() update) async {
+    try {
+      await update();
+    } catch (e) {
+      commonPrint.log(
+        'auto update $label: ${compactError(e)}',
+        logLevel: LogLevel.warning,
       );
     }
   }

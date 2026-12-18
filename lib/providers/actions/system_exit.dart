@@ -1,14 +1,9 @@
 import 'dart:async';
 
-import 'package:fl_clash/common/print.dart';
-import 'package:fl_clash/enum/enum.dart';
-
 typedef ExitStep = Future<void> Function();
 
 final class SystemExitCoordinator {
   final Duration watchdogDuration;
-  final Duration restoreDeadline;
-  final ExitStep restoreSystemProxy;
   final ExitStep closeWindow;
   final ExitStep closeCore;
   final ExitStep exitApplication;
@@ -18,8 +13,6 @@ final class SystemExitCoordinator {
 
   SystemExitCoordinator({
     required this.watchdogDuration,
-    required this.restoreDeadline,
-    required this.restoreSystemProxy,
     required this.closeWindow,
     required this.closeCore,
     required this.exitApplication,
@@ -48,17 +41,8 @@ final class SystemExitCoordinator {
       }
     }
 
-    final restored = runStep(restoreSystemProxy).timeout(
-      restoreDeadline,
-      onTimeout: () => commonPrint.log(
-        'system proxy restore did not finish in $restoreDeadline',
-        logLevel: LogLevel.warning,
-      ),
-    );
     final watchdog = Timer(watchdogDuration, () {
-      unawaited(
-        restored.then((_) => _exitApplicationOnce()).catchError((_) {}),
-      );
+      unawaited(_exitApplicationOnce().catchError((_) {}));
     });
     try {
       await runStep(cleanup);
@@ -66,7 +50,6 @@ final class SystemExitCoordinator {
       await runStep(closeCore);
     } finally {
       watchdog.cancel();
-      await restored;
       await runStep(_exitApplicationOnce);
     }
     final error = firstError;

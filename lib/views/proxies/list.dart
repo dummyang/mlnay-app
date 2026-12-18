@@ -16,44 +16,18 @@ import 'unfold.dart';
 const _headerInset = 10.0;
 const _headerButtonInset = 4.0;
 const _liftDistance = 16.0;
+const _groupMinWidth = 360.0;
+const _groupMaxColumns = 3;
 const _lastRowGrowth = _headerInset - proxyGridSpacing;
 
-class ProxiesListView extends ConsumerWidget {
+class ProxiesListView extends ConsumerStatefulWidget {
   const ProxiesListView({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final appLocalizations = context.appLocalizations;
-    final groups = ref.watch(
-      proxiesListStateProvider.select((state) => state.groups),
-    );
-    final isSearching = ref.watch(
-      queryProvider(
-        QueryTag.proxies,
-      ).select((query) => SearchQuery(query).isNotEmpty),
-    );
-    return NullStatusSwitcher(
-      isEmpty: groups.isEmpty,
-      isSearching: isSearching,
-      nullStatus: NullStatus(
-        illustration: NullStatusIllustration.proxies,
-        label: appLocalizations.nullTip(appLocalizations.proxies),
-      ),
-      child: _GroupList(groups),
-    );
-  }
+  ConsumerState<ProxiesListView> createState() => _ProxiesListViewState();
 }
 
-class _GroupList extends ConsumerStatefulWidget {
-  final List<Group> groups;
-
-  const _GroupList(this.groups);
-
-  @override
-  ConsumerState<_GroupList> createState() => _GroupListState();
-}
-
-class _GroupListState extends ConsumerState<_GroupList> {
+class _ProxiesListViewState extends ConsumerState<ProxiesListView> {
   late final ScrollController _controller;
   int _columns = 1;
   int _groupColumns = 1;
@@ -73,37 +47,82 @@ class _GroupListState extends ConsumerState<_GroupList> {
 
   void _handleChange(String groupName) {
     _autoScrollToGroup(groupName);
-    final unfolded = Set.of(ref.read(unfoldSetProvider))
-      ..addOrRemove(groupName);
-    ref.read(proxiesActionProvider.notifier).updateCurrentUnfoldSet(unfolded);
+    final tempUnfoldSet = Set<String>.from(ref.read(unfoldSetProvider));
+    if (!tempUnfoldSet.remove(groupName)) {
+      tempUnfoldSet.add(groupName);
+    }
+    ref
+        .read(proxiesActionProvider.notifier)
+        .updateCurrentUnfoldSet(tempUnfoldSet);
+  }
+
+  GroupOffsets _getGroupOffsets() {
+    final state = ref.read(proxiesListStateProvider);
+    final offsets = <double>[];
+    final rowExtent = getRowExtent(state.proxyCardType);
+    final columnOffsets = List.filled(_groupColumns, 0.0);
+    for (final (index, group) in state.groups.indexed) {
+      final column = index % _groupColumns;
+      offsets.add(columnOffsets[column]);
+      columnOffsets[column] += listHeaderHeight + _gap;
+      if (state.currentUnfoldSet.contains(group.name)) {
+        final rowCount = (group.all.length + _columns - 1) ~/ _columns;
+        columnOffsets[column] += _rowsExtent(rowCount, rowExtent);
+      }
+    }
+    return GroupOffsets(state.groups, offsets);
   }
 
   double _getGroupOffset(String groupName) {
     if (!_controller.hasClients || _controller.position.maxScrollExtent == 0) {
       return 0;
     }
-    final state = ref.read(proxiesListStateProvider);
-    final rowExtent = getRowExtent(state.proxyCardType);
-    final headerExtent = listHeaderHeight + _gap;
-    return groupOffset(
-      groups: widget.groups,
-      groupName: groupName,
-      groupColumns: _groupColumns,
-      extentOf: (group) {
-        if (!state.currentUnfoldSet.contains(group.name)) {
-          return headerExtent;
-        }
-        final rowCount = (group.all.length + _columns - 1) ~/ _columns;
-        return headerExtent + _rowsExtent(rowCount, rowExtent);
-      },
+    return _getGroupOffsets().offsetOf(groupName);
+  }
+
+  void _scrollToMakeVisibleWithPadding({
+    required double containerHeight,
+    required double pixels,
+    required double start,
+    required double end,
+    double padding = 24,
+  }) {
+    final visibleStart = pixels;
+    final visibleEnd = pixels + containerHeight;
+
+    final isElementVisible = start >= visibleStart && end <= visibleEnd;
+    if (isElementVisible) {
+      return;
+    }
+
+    double targetScrollOffset;
+
+    if (end <= visibleStart) {
+      targetScrollOffset = start;
+    } else if (start >= visibleEnd) {
+      targetScrollOffset = end - containerHeight + padding;
+    } else {
+      final visibleTopPart = end - visibleStart;
+      final visibleBottomPart = visibleEnd - start;
+      if (visibleTopPart.abs() >= visibleBottomPart.abs()) {
+        targetScrollOffset = end - containerHeight + padding;
+      } else {
+        targetScrollOffset = start;
+      }
+    }
+
+    targetScrollOffset = targetScrollOffset.clamp(
+      _controller.position.minScrollExtent,
+      _controller.position.maxScrollExtent,
     );
+
+    _controller.jumpTo(targetScrollOffset);
   }
 
   void _autoScrollToGroup(String groupName) {
     final pixels = _controller.position.pixels;
     final offset = _getGroupOffset(groupName);
-    scrollToMakeVisible(
-      _controller,
+    _scrollToMakeVisibleWithPadding(
       containerHeight: max(
         _controller.position.viewportDimension - context.contentTopPadding,
         0,
@@ -114,109 +133,137 @@ class _GroupListState extends ConsumerState<_GroupList> {
     );
   }
 
-  void _scrollToGroupSelected(Group group) {
+  void _scrollToGroupSelected(String groupName) {
+    final cardType = ref.read(proxiesListStateProvider).proxyCardType;
+    final proxies = ref
+        .read(proxiesListStateProvider)
+        .groups
+        .getGroup(groupName)
+        ?.all;
+    if (proxies == null) {
+      return;
+    }
     final rowOffset = selectedRowOffset(
-      proxies: group.all,
-      selectedProxyName: ref.read(selectedProxyNameProvider(group.name)),
+      proxies: proxies,
+      selectedProxyName: ref.read(selectedProxyNameProvider(groupName)),
       columns: _columns,
-      rowExtent: getRowExtent(ref.read(proxiesListStateProvider).proxyCardType),
+      rowExtent: getRowExtent(cardType),
     );
     if (rowOffset == null) {
       return;
     }
-    animateScrollTo(_controller, _getGroupOffset(group.name) + rowOffset);
+    animateScrollTo(_controller, _getGroupOffset(groupName) + rowOffset);
   }
 
   @override
   Widget build(BuildContext context) {
-    final groups = widget.groups;
-    final cardType = ref.watch(
-      proxiesListStateProvider.select((state) => state.proxyCardType),
-    );
-    ref.watch(themeSettingProvider.select((state) => state.textScale));
-    final viewMode = ref.watch(viewModeProvider);
-    final proxiesLayout = ref.watch(
-      proxiesStyleSettingProvider.select((state) => state.layout),
-    );
-    return WidthBuilder(
-      builder: (_, maxWidth) {
-        final gap = cardSpacingOf(context, viewMode);
-        final margin = context.listInsets.margin;
-        final width = max(maxWidth - margin * 2, 0.0);
-        final groupColumns = getGroupColumns(viewMode, width, gap);
-        final groupWidth = (width - gap * (groupColumns - 1)) / groupColumns;
-        final columns = getProxiesColumns(
-          max(groupWidth - _headerInset * 2, 0),
-          proxiesLayout,
+    final appLocalizations = context.appLocalizations;
+    return Consumer(
+      builder: (_, ref, _) {
+        final groups = ref.watch(
+          proxiesListStateProvider.select((state) => state.groups),
         );
-        _columns = columns;
-        _groupColumns = groupColumns;
-        _gap = gap;
-        Widget buildGroup(Group group) => _GroupSliver(
-          key: _GroupSliverKey(group.name),
-          group: group,
-          columns: columns,
-          cardType: cardType,
-          gap: gap,
-          onChange: _handleChange,
-          onScrollToSelected: _scrollToGroupSelected,
+        final cardType = ref.watch(
+          proxiesListStateProvider.select((state) => state.proxyCardType),
         );
-        Widget buildList({required List<Widget> slivers}) =>
-            ArrivalCacheExtentBuilder(
-              builder: (cacheExtent) => CustomScrollView(
-                key: proxiesListStoreKey,
+        ref.watch(themeSettingProvider.select((state) => state.textScale));
+        final viewMode = ref.watch(viewModeProvider);
+        final proxiesLayout = ref.watch(
+          proxiesStyleSettingProvider.select((state) => state.layout),
+        );
+        final isSearching = ref.watch(
+          queryProvider(
+            QueryTag.proxies,
+          ).select((query) => SearchQuery(query).isNotEmpty),
+        );
+        return NullStatusSwitcher(
+          isEmpty: groups.isEmpty,
+          isSearching: isSearching,
+          nullStatus: NullStatus(
+            illustration: NullStatusIllustration.proxies,
+            label: appLocalizations.nullTip(appLocalizations.proxies),
+          ),
+          child: WidthBuilder(
+            builder: (_, maxWidth) {
+              final gap = cardSpacingOf(context, viewMode);
+              final margin = context.listInsets.margin;
+              final width = max(maxWidth - margin * 2, 0.0);
+              final groupColumns = viewMode == ViewMode.mobile
+                  ? 1
+                  : ((width + gap) / (_groupMinWidth + gap)).floor().clamp(
+                      1,
+                      _groupMaxColumns,
+                    );
+              final groupWidth =
+                  (width - gap * (groupColumns - 1)) / groupColumns;
+              final columns = getProxiesColumns(
+                max(groupWidth - _headerInset * 2, 0),
+                proxiesLayout,
+              );
+              _columns = columns;
+              _groupColumns = groupColumns;
+              _gap = gap;
+              Widget buildGroup(Group group) => _GroupSliver(
+                key: _GroupSliverKey(group.name),
+                group: group,
+                columns: columns,
+                cardType: cardType,
+                gap: gap,
+                onChange: _handleChange,
+                onScrollToSelected: _scrollToGroupSelected,
+              );
+              return Scrollbar(
                 controller: _controller,
-                scrollCacheExtent: cacheExtent,
-                slivers: slivers,
-              ),
-            );
-        return Scrollbar(
-          controller: _controller,
-          thumbVisibility: true,
-          child: buildList(
-            slivers: [
-              PinnedHeaderSliver(
-                child: SizedBox(height: context.contentTopPadding),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: margin),
-                sliver: groupColumns == 1
-                    ? SliverMainAxisGroup(
-                        slivers: groups.map(buildGroup).toList(),
-                      )
-                    : SliverCrossAxisGroup(
-                        slivers: [
-                          for (
-                            var column = 0;
-                            column < groupColumns;
-                            column++
-                          ) ...[
-                            if (column > 0)
-                              SliverConstrainedCrossAxis(
-                                maxExtent: gap,
-                                sliver: const SliverToBoxAdapter(),
-                              ),
-                            SliverCrossAxisExpanded(
-                              flex: 1,
-                              sliver: SliverMainAxisGroup(
-                                slivers: [
-                                  for (
-                                    var index = column;
-                                    index < groups.length;
-                                    index += groupColumns
-                                  )
-                                    buildGroup(groups[index]),
+                thumbVisibility: true,
+                child: CustomScrollView(
+                  key: proxiesListStoreKey,
+                  controller: _controller,
+                  slivers: [
+                    PinnedHeaderSliver(
+                      child: SizedBox(height: context.contentTopPadding),
+                    ),
+                    SliverPadding(
+                      padding: EdgeInsets.symmetric(horizontal: margin),
+                      sliver: groupColumns == 1
+                          ? SliverMainAxisGroup(
+                              slivers: groups.map(buildGroup).toList(),
+                            )
+                          : SliverCrossAxisGroup(
+                              slivers: [
+                                for (
+                                  var column = 0;
+                                  column < groupColumns;
+                                  column++
+                                ) ...[
+                                  if (column > 0)
+                                    SliverConstrainedCrossAxis(
+                                      maxExtent: gap,
+                                      sliver: const SliverToBoxAdapter(),
+                                    ),
+                                  SliverCrossAxisExpanded(
+                                    flex: 1,
+                                    sliver: SliverMainAxisGroup(
+                                      slivers: [
+                                        for (
+                                          var index = column;
+                                          index < groups.length;
+                                          index += groupColumns
+                                        )
+                                          buildGroup(groups[index]),
+                                      ],
+                                    ),
+                                  ),
                                 ],
-                              ),
+                              ],
                             ),
-                          ],
-                        ],
-                      ),
-              ),
-              SliverToBoxAdapter(
-                child: SizedBox(height: 16 + context.bottomInset),
-              ),
-            ],
+                    ),
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: 16 + context.bottomInset),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
         );
       },
@@ -250,7 +297,7 @@ class _GroupSliver extends ConsumerStatefulWidget {
   final ProxyCardType cardType;
   final double gap;
   final void Function(String groupName) onChange;
-  final ValueChanged<Group> onScrollToSelected;
+  final void Function(String groupName) onScrollToSelected;
 
   @override
   ConsumerState<_GroupSliver> createState() => _GroupSliverState();
@@ -418,35 +465,34 @@ class _GroupSliverState extends ConsumerState<_GroupSliver>
         onChange: widget.onChange,
       ),
     );
-    return _buildGroup(isExpand, buildHeader, rows);
-  }
-
-  /// The cover keeps scrolled rows from showing around the pinned top corners.
-  Widget _buildGroup(
-    bool isExpand,
-    Widget Function({double floating, double lift}) buildHeader,
-    Widget? rows,
-  ) {
-    double fraction(double distance) =>
-        (distance / _liftDistance).clamp(0.0, 1.0);
-    Widget withHeader(Widget child) => SliverPadding(
+    return SliverPadding(
       padding: EdgeInsets.only(bottom: widget.gap),
       sliver: SliverMainAxisGroup(
-        slivers: [
-          PinnedHeaderSliver(child: child),
-          ?rows,
-        ],
+        slivers: [_buildPinnedHeader(isExpand, buildHeader), ?rows],
       ),
     );
+  }
+
+  /// Rounds the header and lifts it as its own rows scroll under it, and lets
+  /// the shadow go before the end of the group pushes it out. The page color
+  /// behind its upper half hides the rows that went under it, which would
+  /// otherwise show around its top corners and above it. Every header is laid
+  /// out on every pass, so one beyond the cache area builds nothing.
+  Widget _buildPinnedHeader(
+    bool isExpand,
+    Widget Function({double floating, double lift}) buildHeader,
+  ) {
     final columns = widget.columns;
     final rowCount = (widget.group.all.length + columns - 1) ~/ columns;
     final rowsExtent = isExpand ? _rowsExtent(rowCount, _rowExtent) : 0.0;
-    final coversRows = !_controller.isDismissed;
     final groupExtent =
         listHeaderHeight +
-        (coversRows ? _rowsExtent(rowCount, getRowExtent(widget.cardType)) : 0);
+        (_controller.isDismissed
+            ? 0.0
+            : _rowsExtent(rowCount, getRowExtent(widget.cardType)));
+    final coversRows = !_controller.isDismissed;
     (double, double, double, Color)? headerState;
-    Widget? group;
+    Widget? header;
     return SliverLayoutBuilder(
       builder: (context, constraints) {
         final beyondCache =
@@ -458,25 +504,26 @@ class _GroupSliverState extends ConsumerState<_GroupSliver>
         final state = beyondCache
             ? null
             : (
-                fraction(under),
-                fraction(min(under, rowsExtent - under)),
+                (under / _liftDistance).clamp(0.0, 1.0),
+                (min(under, rowsExtent - under) / _liftDistance).clamp(
+                  0.0,
+                  1.0,
+                ),
                 isExpand ? constraints.overlap : 0.0,
                 context.surfaceLevel.colorOf(context.colorScheme),
               );
-        if (group != null && state == headerState) {
-          return group!;
+        if (header != null && state == headerState) {
+          return header!;
         }
         headerState = state;
         if (state == null) {
-          return group = coversRows
-              ? withHeader(SizedBox(height: listHeaderHeight))
-              : SliverPadding(
-                  padding: EdgeInsets.only(bottom: groupExtent + widget.gap),
-                );
+          return header = PinnedHeaderSliver(
+            child: SizedBox(height: listHeaderHeight),
+          );
         }
         final (floating, lift, cover, pageColor) = state;
-        return group = withHeader(
-          RepaintBoundary(
+        return header = PinnedHeaderSliver(
+          child: RepaintBoundary(
             child: Stack(
               clipBehavior: Clip.none,
               children: [
@@ -502,7 +549,7 @@ class ListHeader extends ConsumerWidget {
   final Group group;
 
   final Function(String groupName) onChange;
-  final ValueChanged<Group> onScrollToSelected;
+  final Function(String groupName) onScrollToSelected;
   final bool isExpand;
 
   /// Whether the rows have settled under the header, squaring its bottom.
@@ -567,7 +614,9 @@ class ListHeader extends ConsumerWidget {
               unfold: unfold,
               isDelayTesting: isDelayTesting,
               groupType: group.type.name,
-              onScrollToSelected: () => onScrollToSelected(group),
+              onScrollToSelected: () {
+                onScrollToSelected(groupName);
+              },
               onDelayTest: () {
                 ref
                     .read(proxiesActionProvider.notifier)

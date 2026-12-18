@@ -1,6 +1,10 @@
 import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
+import 'package:fl_clash/database/database.dart' as db;
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/action.dart';
@@ -13,9 +17,9 @@ import 'package:path/path.dart';
 import 'package:riverpod/riverpod.dart';
 
 import '../helpers/app_paths.dart';
-import '../helpers/core_mocks.dart';
-import '../helpers/database.dart';
 import '../helpers/preferences.dart';
+
+class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}
 
 class _RecordingSystemAction extends SystemAction {
   static final exits = <bool>[];
@@ -23,16 +27,6 @@ class _RecordingSystemAction extends SystemAction {
   @override
   Future<void> handleExit([bool needSave = true]) async {
     exits.add(needSave);
-  }
-}
-
-class _RecordingUsageAction extends UsageAction {
-  static final events = <String>[];
-
-  @override
-  Future<void> close() {
-    events.add('close');
-    return super.close();
   }
 }
 
@@ -49,7 +43,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory home;
-  late CoreMocks mocks;
+  late _MockCoreHandlerInterface core;
+  late db.Database testDatabase;
 
   setUpAll(() async {
     registerFallbackValue(0);
@@ -64,23 +59,26 @@ void main() {
   setUp(() async {
     await mockPreferences();
     await preferences.setVersion(7);
-    mocks = coreMocks();
-    when(() => mocks.api.clearEffect(any())).thenAnswer((_) async {});
-    useTestDatabase();
+    core = _MockCoreHandlerInterface();
+    when(() => core.clearEffect(any())).thenAnswer((_) async {});
+    testDatabase = db.Database(NativeDatabase.memory());
+    db.database = testDatabase;
     _RecordingSystemAction.exits.clear();
-    _RecordingUsageAction.events.clear();
     debouncer.cancel(FunctionTag.savePreferences);
 
     final profilesDir = Directory(await appPath.profilesPath);
     if (profilesDir.existsSync()) profilesDir.deleteSync(recursive: true);
   });
 
+  tearDown(() async {
+    await testDatabase.close();
+  });
+
   ProviderContainer buildContainer({List<Profile> profiles = const []}) {
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         systemActionProvider.overrideWith(_RecordingSystemAction.new),
-        usageActionProvider.overrideWith(_RecordingUsageAction.new),
         profilesProvider.overrideWith(() => _TestProfiles(profiles)),
       ],
     );
@@ -103,9 +101,7 @@ void main() {
 
       await container.read(storeActionProvider.notifier).handleClear();
 
-      final cleared = verify(
-        () => mocks.api.clearEffect(captureAny()),
-      ).captured;
+      final cleared = verify(() => core.clearEffect(captureAny())).captured;
       expect(cleared.toSet(), {1, 2});
     });
 
@@ -116,9 +112,7 @@ void main() {
 
       await container.read(storeActionProvider.notifier).handleClear();
 
-      final cleared = verify(
-        () => mocks.api.clearEffect(captureAny()),
-      ).captured;
+      final cleared = verify(() => core.clearEffect(captureAny())).captured;
       expect(
         cleared.toSet(),
         {1, 41, 42},
@@ -138,7 +132,7 @@ void main() {
 
       await container.read(storeActionProvider.notifier).handleClear();
 
-      verifyNever(() => mocks.api.clearEffect(any()));
+      verifyNever(() => core.clearEffect(any()));
     });
 
     test('empties the preferences it was asked to clear', () async {
@@ -148,14 +142,6 @@ void main() {
       await container.read(storeActionProvider.notifier).handleClear();
 
       expect(await preferences.getVersion(), 0);
-    });
-
-    test('stops the traffic statistics collection before clearing', () async {
-      final container = buildContainer();
-
-      await container.read(storeActionProvider.notifier).handleClear();
-
-      expect(_RecordingUsageAction.events, ['close']);
     });
 
     test('removes the profiles directory', () async {

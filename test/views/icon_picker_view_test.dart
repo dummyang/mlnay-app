@@ -1,3 +1,4 @@
+import 'package:drift/native.dart';
 import 'package:fl_clash/database/database.dart' hide IconSets;
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -9,7 +10,6 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../helpers/database.dart';
 import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
 import 'package:prism_ui/prism_ui.dart';
@@ -98,7 +98,12 @@ void main() {
   late Database testDatabase;
 
   setUp(() {
-    testDatabase = useTestDatabase();
+    testDatabase = Database(NativeDatabase.memory());
+    database = testDatabase;
+  });
+
+  tearDown(() async {
+    await testDatabase.close();
   });
 
   testWidgets('without icon sets or records it says where to add them', (

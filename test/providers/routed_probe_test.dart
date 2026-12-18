@@ -1,7 +1,8 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/constant.dart';
-import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
@@ -13,20 +14,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
 
-import '../helpers/core_mocks.dart';
+class _MockCore extends Mock implements CoreHandlerInterface {}
 
 class _Probe extends Notifier<RoutedProbeState<String, String>>
     with RoutedProbe<String, String> {
   final calls = <String>[];
   final routes = <RouteState>[];
   final pending = <Completer<Map<String, ProbeAnswer<String>>>>[];
+  final checks = <List<List<RouteHit>>>[];
+  final moved = <String>{};
+  Future<RouteCheck> Function()? checkAnswer;
+  Duration settle = Duration.zero;
   Duration moveSettle = Duration.zero;
   Duration throttle = Duration.zero;
   Duration? retry;
-  bool recheck = false;
 
   @override
-  bool get recheckFailures => recheck;
+  Duration get settleDuration => settle;
 
   @override
   Duration get moveSettleDuration => moveSettle;
@@ -55,6 +59,26 @@ class _Probe extends Notifier<RoutedProbeState<String, String>>
     return completer.future;
   }
 
+  @override
+  Future<RouteCheck> checkRoutes(List<List<RouteHit>> routes) {
+    checks.add(routes);
+    final answer = checkAnswer;
+    if (answer != null) {
+      return answer();
+    }
+    final route = ref.read(routeTrackerProvider);
+    return Future.value(
+      RouteCheck(
+        coreEpoch: route.coreEpoch,
+        routeVersion: route.routeVersion,
+        held: [
+          for (final hits in routes)
+            hits.isNotEmpty && hits.every((hit) => !moved.contains(hit.host)),
+        ],
+      ),
+    );
+  }
+
   void answer(Map<String, ProbeAnswer<String>> answers) =>
       pending.removeAt(0).complete(answers);
 }
@@ -71,8 +95,12 @@ const _route = RouteState(
   live: true,
 );
 
-ProbeAnswer<String> _ok({int routeVersion = 1}) =>
-    ProbeAnswer(value: 'ok', coreEpoch: 1, routeVersion: routeVersion);
+ProbeAnswer<String> _ok(String host, {int routeVersion = 1}) => ProbeAnswer(
+  value: 'ok',
+  coreEpoch: 1,
+  routeVersion: routeVersion,
+  hits: [RouteHit(host: host, exit: host)],
+);
 
 void main() {
   ProviderContainer build({RouteState route = _route}) {
@@ -102,7 +130,7 @@ void main() {
     expect(probe.calls, ['a']);
     expect(container.read(_probeProvider).isLoading('a'), isTrue);
 
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
     final entry = container.read(_probeProvider).entryOf('a');
     expect(entry.phase, ProbePhase.fresh);
@@ -118,7 +146,7 @@ void main() {
     final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
     await pumpEventQueue();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
     probe.unwatch('a');
 
@@ -129,45 +157,110 @@ void main() {
     expect(container.read(_probeProvider).entries, isEmpty);
   });
 
-  test('a new route version asks every watched target again', () async {
-    final container = build();
-    final probe = container.read(_probeProvider.notifier);
-    probe.watch('a');
-    probe.watch('b');
-    await pumpEventQueue();
-    probe.answer({'a': _ok()});
-    probe.answer({'b': _ok()});
-    await pumpEventQueue();
+  test(
+    'a new route version asks again only where the Core finds the exit moved',
+    () async {
+      final container = build();
+      final probe = container.read(_probeProvider.notifier);
+      probe.watch('a');
+      probe.watch('b');
+      await pumpEventQueue();
+      probe.answer({'a': _ok('a.example:443')});
+      probe.answer({'b': _ok('b.example:443')});
+      await pumpEventQueue();
 
-    moveRoute(container, 2);
-    await pumpEventQueue();
+      probe.moved.add('a.example:443');
+      moveRoute(container, 2);
+      await pumpEventQueue();
 
-    expect(probe.calls, ['a', 'b', 'a', 'b']);
-    expect(probe.routes.last.routeVersion, 2);
-    final state = container.read(_probeProvider);
-    expect(state.isLoading('a'), isTrue);
-    expect(state.isLoading('b'), isTrue);
+      expect(probe.checks, [
+        [
+          [const RouteHit(host: 'a.example:443', exit: 'a.example:443')],
+          [const RouteHit(host: 'b.example:443', exit: 'b.example:443')],
+        ],
+      ]);
+      expect(probe.calls, ['a', 'b', 'a']);
+      final state = container.read(_probeProvider);
+      expect(state.isLoading('a'), isTrue);
+      expect(state.entryOf('b').phase, ProbePhase.fresh);
+      expect(state.entryOf('b').stamp?.routeVersion, 2);
+    },
+  );
 
-    probe.answer({'a': _ok(routeVersion: 2)});
-    await pumpEventQueue();
-    final entry = container.read(_probeProvider).entryOf('a');
-    expect(entry.phase, ProbePhase.fresh);
-    expect(entry.stamp?.routeVersion, 2);
-  });
-
-  test('a new route version drops an answer nobody watches', () async {
+  test('an unwatched answer whose exit moved is dropped', () async {
     final container = build();
     final probe = container.read(_probeProvider.notifier);
     probe.refresh(['a']);
     await pumpEventQueue();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
 
+    probe.moved.add('a.example:443');
     moveRoute(container, 2);
     await pumpEventQueue();
 
     expect(container.read(_probeProvider).entries, isEmpty);
     expect(probe.calls, ['a']);
+  });
+
+  test('a route check the Core cannot answer asks again', () async {
+    final container = build();
+    final probe = container.read(_probeProvider.notifier)
+      ..checkAnswer = () => Future.error(Exception('no_response'));
+    probe.watch('a');
+    await pumpEventQueue();
+    probe.answer({'a': _ok('a.example:443')});
+    await pumpEventQueue();
+
+    moveRoute(container, 2);
+    await pumpEventQueue();
+
+    expect(probe.calls, ['a', 'a']);
+  });
+
+  test('an answer without hits never holds', () async {
+    final container = build();
+    final probe = container.read(_probeProvider.notifier);
+    probe.watch('a');
+    await pumpEventQueue();
+    probe.answer({
+      'a': const ProbeAnswer(value: 'ok', coreEpoch: 1, routeVersion: 1),
+    });
+    await pumpEventQueue();
+
+    moveRoute(container, 2);
+    await pumpEventQueue();
+
+    expect(probe.calls, ['a', 'a']);
+  });
+
+  test('a move that lands during a check is checked again', () async {
+    final container = build();
+    final probe = container.read(_probeProvider.notifier);
+    probe.watch('a');
+    await pumpEventQueue();
+    probe.answer({'a': _ok('a.example:443')});
+    await pumpEventQueue();
+
+    final check = Completer<RouteCheck>();
+    probe.checkAnswer = () => check.future;
+    moveRoute(container, 2);
+    await pumpEventQueue();
+    expect(probe.checks, hasLength(1));
+
+    probe.checkAnswer = null;
+    moveRoute(container, 3);
+    await pumpEventQueue();
+    check.complete(
+      const RouteCheck(coreEpoch: 1, routeVersion: 2, held: [true]),
+    );
+    await pumpEventQueue();
+
+    expect(probe.checks, hasLength(2));
+    expect(probe.calls, ['a']);
+    final entry = container.read(_probeProvider).entryOf('a');
+    expect(entry.phase, ProbePhase.fresh);
+    expect(entry.stamp?.routeVersion, 3);
   });
 
   test('a route change asks again without waiting for the old probe', () async {
@@ -180,12 +273,12 @@ void main() {
     await pumpEventQueue();
     expect(probe.calls, ['a', 'a']);
 
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
     expect(probe.calls, hasLength(2));
     expect(container.read(_probeProvider).isLoading('a'), isTrue);
 
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
     expect(container.read(_probeProvider).entryOf('a').phase, ProbePhase.fresh);
   });
@@ -195,10 +288,11 @@ void main() {
   ) async {
     final container = build();
     final probe = container.read(_probeProvider.notifier)
+      ..settle = probeSettleDuration
       ..moveSettle = probeMoveSettleDuration;
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
     for (var i = 0; i < 3; i++) {
@@ -213,7 +307,36 @@ void main() {
     expect(probe.routes.last.hostEpoch, _route.hostEpoch + 3);
   });
 
-  testWidgets('a route that keeps moving is asked at most once a throttle', (
+  testWidgets('a move is checked at once, the ones on its heels together', (
+    tester,
+  ) async {
+    final container = build();
+    final probe = container.read(_probeProvider.notifier)
+      ..settle = probeSettleDuration
+      ..moveSettle = probeMoveSettleDuration;
+    probe.watch('a');
+    await tester.pump();
+    probe.answer({'a': _ok('a.example:443')});
+    await tester.pump();
+
+    moveRoute(container, 2);
+    await tester.pump();
+    expect(probe.checks, hasLength(1));
+    expect(container.read(_probeProvider).entryOf('a').stamp?.routeVersion, 2);
+
+    moveRoute(container, 3);
+    await tester.pump(const Duration(seconds: 1));
+    moveRoute(container, 4);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(probe.checks, hasLength(1));
+
+    await tester.pump(probeSettleDuration);
+    expect(probe.checks, hasLength(2));
+    expect(container.read(_probeProvider).entryOf('a').stamp?.routeVersion, 4);
+    expect(probe.calls, ['a']);
+  });
+
+  testWidgets('an exit that keeps moving is asked at most once a throttle', (
     tester,
   ) async {
     final container = build();
@@ -221,9 +344,10 @@ void main() {
       ..throttle = const Duration(seconds: 5);
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
+    probe.moved.add('a.example:443');
     for (var version = 2; version < 5; version++) {
       moveRoute(container, version);
       await tester.pump(const Duration(seconds: 1));
@@ -237,352 +361,19 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  const down = ProbeAnswer(value: 'down', coreEpoch: 1, routeVersion: 1);
-  const timedOut = ProbeAnswer(
-    value: 'down',
-    coreEpoch: 1,
-    routeVersion: 1,
-    timedOut: true,
-  );
-
-  group('a recheck that falls due before the route is read again', () {
-    Future<(ProviderContainer, _Probe)> failed(WidgetTester tester) async {
-      final container = build();
-      final probe = container.read(_probeProvider.notifier)..recheck = true;
-      probe.watch('a');
-      await tester.pump();
-      probe.answer({'a': timedOut});
-      await tester.pump();
-      trackerOf(container).detach();
-      await tester.pump();
-      expect(container.read(routeTrackerProvider).live, isFalse);
-      return (container, probe);
-    }
-
-    Future<void> readAgain(
-      WidgetTester tester,
-      ProviderContainer container,
-    ) async {
-      final away = container.read(routeTrackerProvider);
-      moveRoute(container, 1);
-      await tester.pump();
-      expect(container.read(routeTrackerProvider), away.copyWith(live: true));
-    }
-
-    final orders = <String, List<Object>>{
-      'after a resume': [#resume, #recheck],
-      'ahead of a resume': [#recheck, #resume],
-    };
-    for (final MapEntry(key: name, value: steps) in orders.entries) {
-      testWidgets('$name asks once and keeps the failure on show', (
-        tester,
-      ) async {
-        final (container, probe) = await failed(tester);
-        for (final step in steps) {
-          if (step == #resume) {
-            trackerOf(container).markResumed();
-            await tester.pump();
-          } else {
-            await tester.pump(const Duration(minutes: 1));
-          }
-        }
-        expect(probe.calls, ['a']);
-
-        await readAgain(tester, container);
-        expect(probe.calls, ['a', 'a']);
-        final entry = container.read(_probeProvider).entryOf('a');
-        expect(entry.phase, ProbePhase.failed);
-        expect(entry.value, 'down');
-        container.dispose();
-      });
-    }
-
-    testWidgets('leaves a refresh its own ask', (tester) async {
-      final (container, probe) = await failed(tester);
-      probe.refresh(['a']);
-      await tester.pump(const Duration(minutes: 1));
-      probe.unwatch('a');
-      probe.watch('a');
-
-      await readAgain(tester, container);
-      expect(probe.calls, ['a', 'a']);
-      final entry = container.read(_probeProvider).entryOf('a');
-      expect(entry.phase, ProbePhase.probing);
-      expect(entry.value, 'down');
-      container.dispose();
-    });
-  });
-
-  group('at the real settle and throttle', () {
-    Future<(ProviderContainer, _Probe)> answered(WidgetTester tester) async {
-      final container = build();
-      final probe = container.read(_probeProvider.notifier)
-        ..moveSettle = probeMoveSettleDuration
-        ..throttle = probeThrottleDuration;
-      probe.watch('a');
-      await tester.pump();
-      probe.answer({'a': _ok()});
-      await tester.pump();
-      return (container, probe);
-    }
-
-    testWidgets('a burst of moves is asked once, at the version it ends on', (
-      tester,
-    ) async {
-      final (container, probe) = await answered(tester);
-      await tester.pump(probeThrottleDuration);
-
-      for (var version = 2; version < 5; version++) {
-        moveRoute(container, version);
-        await tester.pump();
-        expect(probe.calls, ['a']);
-        expect(container.read(_probeProvider).entryOf('a').value, isNull);
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-
-      expect(probe.calls, ['a', 'a']);
-      expect(probe.routes.last.routeVersion, 4);
-      await tester.pump(probeThrottleDuration);
-    });
-
-    testWidgets('a move waits out the settle past the end of the throttle', (
-      tester,
-    ) async {
-      final (container, probe) = await answered(tester);
-      await tester.pump(
-        probeThrottleDuration - const Duration(milliseconds: 100),
-      );
-
-      moveRoute(container, 2);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(probe.calls, ['a']);
-
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(probe.calls, ['a', 'a']);
-      await tester.pump(probeThrottleDuration);
-    });
-
-    testWidgets('a move the user marks afterwards is asked once, at once', (
-      tester,
-    ) async {
-      final (container, probe) = await answered(tester);
-      await tester.pump(probeThrottleDuration);
-
-      moveRoute(container, 2);
-      await tester.pump();
-      expect(probe.calls, ['a']);
-
-      trackerOf(container).markPicked();
-      await tester.pump();
-      expect(probe.calls, ['a', 'a']);
-      expect(probe.routes.last.routeVersion, 2);
-      await tester.pump(probeThrottleDuration);
-    });
-
-    testWidgets('a move the user marked beforehand settles, then skips the '
-        'throttle', (tester) async {
-      final (container, probe) = await answered(tester);
-
-      trackerOf(container).markPicked();
-      moveRoute(container, 2);
-      await tester.pump();
-      expect(probe.calls, ['a']);
-
-      await tester.pump(probeMoveSettleDuration);
-      expect(probe.calls, ['a', 'a']);
-      await tester.pump(probeThrottleDuration);
-    });
-
-    final resets = <String, void Function(RouteTracker tracker)>{
-      'host epoch': (tracker) => tracker.bumpHostEpoch(),
-      'Core epoch': (tracker) => tracker.applySnapshot(
-        const RouteSnapshot(coreEpoch: 2, routeVersion: 2, running: true),
-      ),
-      'stopped listeners': (tracker) => tracker.applySnapshot(
-        const RouteSnapshot(coreEpoch: 1, routeVersion: 2),
-      ),
-    };
-    for (final MapEntry(key: name, value: reset) in resets.entries) {
-      testWidgets('a reset ($name) overtakes a move held by the throttle', (
-        tester,
-      ) async {
-        final (container, probe) = await answered(tester);
-        await tester.pump(const Duration(milliseconds: 500));
-        moveRoute(container, 2);
-        await tester.pump(const Duration(milliseconds: 500));
-        expect(probe.calls, ['a']);
-
-        reset(trackerOf(container));
-        await tester.pump(probeMoveSettleDuration);
-
-        expect(probe.calls, ['a', 'a']);
-        expect(probe.routes.last, container.read(routeTrackerProvider));
-        await tester.pump(probeThrottleDuration);
-      });
-
-      testWidgets('a reset ($name) is not held back by a move after it', (
-        tester,
-      ) async {
-        final (container, probe) = await answered(tester);
-        await tester.pump(const Duration(milliseconds: 500));
-        reset(trackerOf(container));
-        await tester.pump(const Duration(milliseconds: 100));
-        final route = container.read(routeTrackerProvider);
-        trackerOf(container).applySnapshot(
-          RouteSnapshot(
-            coreEpoch: route.coreEpoch,
-            routeVersion: route.routeVersion + 1,
-            running: route.proxied,
-          ),
-        );
-        expect(
-          container.read(routeTrackerProvider),
-          route.copyWith(routeVersion: route.routeVersion + 1),
-        );
-        await tester.pump(const Duration(milliseconds: 200));
-
-        expect(probe.calls, ['a', 'a']);
-        expect(probe.routes.last, container.read(routeTrackerProvider));
-        await tester.pump(probeThrottleDuration);
-      });
-
-      testWidgets('a reset ($name) leaves a refresh waiting for the app to '
-          'the target it was asked for', (tester) async {
-        final (container, probe) = await answered(tester);
-        probe.watch('b');
-        await tester.pump();
-        probe.answer({'b': _ok()});
-        await tester.pump();
-
-        container.read(appVisibleProvider.notifier).value = false;
-        probe.refresh(['a']);
-        reset(trackerOf(container));
-        probe.unwatch('a');
-        container.read(appVisibleProvider.notifier).value = true;
-        await tester.pump();
-        expect(probe.calls, ['a', 'b', 'a']);
-        expect(container.read(_probeProvider).entryOf('a').value, isNull);
-
-        await tester.pump(probeMoveSettleDuration);
-        expect(probe.calls, ['a', 'b', 'a', 'b']);
-        await tester.pump(probeThrottleDuration);
-      });
-    }
-
-    testWidgets('the first snapshot asks a refresh at once, a watcher after '
-        'the settle', (tester) async {
-      final container = build(route: const RouteState());
-      final probe = container.read(_probeProvider.notifier)
-        ..moveSettle = probeMoveSettleDuration
-        ..throttle = probeThrottleDuration;
-      probe.watch('a');
-      probe.watch('b');
-      probe.refresh(['a']);
-      await tester.pump();
-      expect(probe.calls, isEmpty);
-
-      moveRoute(container, 1);
-      await tester.pump();
-      expect(probe.calls, ['a']);
-
-      await tester.pump(const Duration(milliseconds: 100));
-      probe.unwatch('a');
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(probe.calls, ['a', 'b']);
-      await tester.pump(probeThrottleDuration);
-    });
-
-    testWidgets('a move takes over the ask a resume left to the throttle', (
-      tester,
-    ) async {
-      final container = build();
-      final probe = container.read(_probeProvider.notifier)
-        ..moveSettle = probeMoveSettleDuration
-        ..throttle = probeThrottleDuration;
-      probe.watch('a');
-      await tester.pump();
-      probe.answer({'a': down});
-      await tester.pump(probeConfirmDelay);
-      probe.answer({'a': down});
-      await tester.pump(const Duration(seconds: 3));
-      expect(
-        container.read(_probeProvider).entryOf('a').phase,
-        ProbePhase.failed,
-      );
-
-      trackerOf(container).markResumed();
-      await tester.pump(const Duration(milliseconds: 900));
-      moveRoute(container, 2);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(probe.calls, ['a', 'a']);
-
-      await tester.pump(const Duration(milliseconds: 50));
-      moveRoute(container, 3);
-      await tester.pump(const Duration(milliseconds: 150));
-      expect(probe.calls, ['a', 'a', 'a']);
-      expect(probe.routes.last.routeVersion, 3);
-      await tester.pump(probeThrottleDuration);
-      container.dispose();
-    });
-
-    testWidgets('a resume with no move after it is asked as the throttle '
-        'ends', (tester) async {
-      final container = build();
-      final probe = container.read(_probeProvider.notifier)
-        ..moveSettle = probeMoveSettleDuration
-        ..throttle = probeThrottleDuration;
-      probe.watch('a');
-      await tester.pump();
-      probe.answer({'a': timedOut});
-      await tester.pump(const Duration(seconds: 4));
-
-      trackerOf(container).markResumed();
-      await tester.pump(const Duration(milliseconds: 900));
-      expect(probe.calls, ['a']);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(probe.calls, ['a', 'a']);
-      await tester.pump(probeThrottleDuration);
-      container.dispose();
-    });
-
-    testWidgets('a reset overtakes a failure whose confirmation the route '
-        'moved under', (tester) async {
-      final (container, probe) = await answered(tester);
-      moveRoute(container, 2);
-      await tester.pump(probeThrottleDuration);
-      probe.answer({
-        'a': const ProbeAnswer(value: 'down', coreEpoch: 1, routeVersion: 2),
-      });
-      await tester.pump();
-      moveRoute(container, 3);
-      await tester.pump(probeConfirmDelay);
-      probe.answer({
-        'a': const ProbeAnswer(value: 'down', coreEpoch: 1, routeVersion: 2),
-      });
-      await tester.pump(probeMoveSettleDuration);
-      expect(probe.calls, ['a', 'a', 'a']);
-
-      trackerOf(container).bumpHostEpoch();
-      await tester.pump(probeMoveSettleDuration);
-
-      expect(probe.calls, ['a', 'a', 'a', 'a']);
-      await tester.pump(probeThrottleDuration);
-    });
-  });
-
-  testWidgets('a refresh and a reset both skip the throttle', (tester) async {
+  testWidgets('a refresh and a move both skip the throttle', (tester) async {
     final container = build();
     final probe = container.read(_probeProvider.notifier)
       ..throttle = const Duration(seconds: 5);
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
     probe.refresh(['a']);
     await tester.pump();
     expect(probe.calls, ['a', 'a']);
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
     trackerOf(container).bumpHostEpoch();
@@ -596,10 +387,11 @@ void main() {
   ) async {
     final container = build();
     final probe = container.read(_probeProvider.notifier)
+      ..settle = probeSettleDuration
       ..moveSettle = probeMoveSettleDuration;
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
     trackerOf(container).bumpHostEpoch();
@@ -608,11 +400,11 @@ void main() {
     await tester.pump();
     expect(probe.calls, ['a', 'a']);
 
-    await tester.pump(probeMoveSettleDuration);
+    await tester.pump(probeSettleDuration);
     expect(probe.calls, ['a', 'a']);
   });
 
-  test('an answer the route moved under is asked again', () async {
+  test('an answer the route moved under shows once its check holds', () async {
     final container = build();
     final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
@@ -621,40 +413,44 @@ void main() {
 
     moveRoute(container, 2);
     await pumpEventQueue();
-    expect(probe.calls, ['a', 'b']);
+    expect(probe.calls, hasLength(2));
+    expect(probe.checks, isEmpty);
 
-    probe.answer({'a': _ok()});
-    probe.answer({'b': _ok(routeVersion: 2)});
+    final check = Completer<RouteCheck>();
+    probe.checkAnswer = () => check.future;
+    probe.answer({'a': _ok('a.example:443')});
+    probe.answer({'b': _ok('b.example:443')});
+    await pumpEventQueue();
+    expect(probe.checks, [
+      [
+        [const RouteHit(host: 'a.example:443', exit: 'a.example:443')],
+      ],
+    ]);
+    var state = container.read(_probeProvider);
+    expect(state.isLoading('a'), isTrue);
+    expect(state.isLoading('b'), isTrue);
+
+    probe.checkAnswer = null;
+    check.complete(
+      const RouteCheck(coreEpoch: 1, routeVersion: 2, held: [false]),
+    );
     await pumpEventQueue();
 
+    expect(probe.checks, hasLength(2));
     expect(probe.calls, ['a', 'b', 'a']);
-    final state = container.read(_probeProvider);
+    state = container.read(_probeProvider);
     expect(state.isLoading('a'), isTrue);
-    expect(state.entryOf('a').value, isNull);
     expect(state.entryOf('b').phase, ProbePhase.fresh);
+    expect(state.entryOf('b').stamp?.routeVersion, 2);
   });
 
-  testWidgets('a reset is asked on time whatever lands before it', (
-    tester,
-  ) async {
-    final container = build();
-    final probe = container.read(_probeProvider.notifier)
-      ..moveSettle = probeMoveSettleDuration
-      ..throttle = probeThrottleDuration;
-    probe.watch('a');
-    await tester.pump();
-
-    trackerOf(container).applySnapshot(
-      const RouteSnapshot(coreEpoch: 2, routeVersion: 5, running: true),
-    );
-    probe.answer({
-      'a': const ProbeAnswer(value: 'ok', coreEpoch: 2, routeVersion: 4),
-    });
-    await tester.pump(probeMoveSettleDuration);
-
-    expect(probe.calls, ['a', 'a']);
-    await tester.pump(probeThrottleDuration);
-  });
+  const down = ProbeAnswer(value: 'down', coreEpoch: 1, routeVersion: 1);
+  const timedOut = ProbeAnswer(
+    value: 'down',
+    coreEpoch: 1,
+    routeVersion: 1,
+    timedOut: true,
+  );
 
   testWidgets('a failure that came back early shows once a second agrees', (
     tester,
@@ -679,77 +475,103 @@ void main() {
     container.dispose();
   });
 
-  testWidgets('a failure on a new route version is confirmed again', (
+  for (final nextExit in ['A', 'B']) {
+    testWidgets(
+      'a failure on a new route is confirmed when its exit is $nextExit',
+      (tester) async {
+        ProbeAnswer<String> downVia(String exit, int routeVersion) =>
+            ProbeAnswer(
+              value: 'down',
+              coreEpoch: 1,
+              routeVersion: routeVersion,
+              hits: [RouteHit(host: 'a.example:443', exit: exit)],
+            );
+        final container = build();
+        final probe = container.read(_probeProvider.notifier);
+        probe.watch('a');
+        await tester.pump();
+        probe.answer({'a': downVia('A', 1)});
+        await tester.pump();
+
+        moveRoute(container, 2);
+        await tester.pump(probeConfirmDelay);
+        expect(probe.calls, hasLength(2));
+        probe.answer({'a': downVia(nextExit, 2)});
+        await tester.pump();
+        expect(container.read(_probeProvider).isLoading('a'), isTrue);
+
+        await tester.pump(probeConfirmDelay);
+        expect(probe.calls, hasLength(3));
+        probe.answer({'a': downVia(nextExit, 2)});
+        await tester.pump();
+        expect(
+          container.read(_probeProvider).entryOf('a').phase,
+          ProbePhase.failed,
+        );
+        container.dispose();
+      },
+    );
+  }
+
+  testWidgets(
+    'a failed chain is checked when its front changes behind the same exit',
+    (tester) async {
+      final container = build(route: const RouteState());
+      final probe = container.read(_probeProvider.notifier);
+      const hit = RouteHit(host: 'service.example:443', exit: 'Exit');
+      const failure = ProbeAnswer(
+        value: 'down',
+        coreEpoch: 1,
+        routeVersion: 1,
+        hits: [hit],
+      );
+      probe.watch('a');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(probe.calls, isEmpty);
+
+      moveRoute(container, 1);
+      await tester.pump();
+      probe.answer({'a': failure});
+      await tester.pump(probeConfirmDelay);
+      probe.answer({'a': failure});
+      await tester.pump();
+      expect(
+        container.read(_probeProvider).entryOf('a').phase,
+        ProbePhase.failed,
+      );
+
+      moveRoute(container, 2);
+      await tester.pump();
+      expect(probe.calls, ['a', 'a', 'a']);
+      probe.answer({'a': _ok(hit.host, routeVersion: 2)});
+      await tester.pump();
+      expect(
+        container.read(_probeProvider).entryOf('a').phase,
+        ProbePhase.fresh,
+      );
+      container.dispose();
+    },
+  );
+
+  testWidgets('a late chain failure cannot be confirmed by an unchanged exit', (
     tester,
   ) async {
-    ProbeAnswer<String> downAt(int routeVersion) =>
-        ProbeAnswer(value: 'down', coreEpoch: 1, routeVersion: routeVersion);
     final container = build();
     final probe = container.read(_probeProvider.notifier);
-    probe.watch('a');
-    await tester.pump();
-    probe.answer({'a': downAt(1)});
-    await tester.pump();
-
-    moveRoute(container, 2);
-    await tester.pump(probeConfirmDelay);
-    expect(probe.calls, hasLength(2));
-    probe.answer({'a': downAt(2)});
-    await tester.pump();
-    expect(container.read(_probeProvider).isLoading('a'), isTrue);
-
-    await tester.pump(probeConfirmDelay);
-    expect(probe.calls, hasLength(3));
-    probe.answer({'a': downAt(2)});
-    await tester.pump();
-    expect(
-      container.read(_probeProvider).entryOf('a').phase,
-      ProbePhase.failed,
+    const hit = RouteHit(host: 'service.example:443', exit: 'Exit');
+    const failure = ProbeAnswer(
+      value: 'down',
+      coreEpoch: 1,
+      routeVersion: 1,
+      hits: [hit],
     );
-    container.dispose();
-  });
-
-  testWidgets('a failure on show is asked again by a new route version', (
-    tester,
-  ) async {
-    final container = build(route: const RouteState());
-    final probe = container.read(_probeProvider.notifier);
-    probe.watch('a');
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(probe.calls, isEmpty);
-
-    moveRoute(container, 1);
-    await tester.pump(Duration.zero);
-    probe.answer({'a': down});
-    await tester.pump(probeConfirmDelay);
-    probe.answer({'a': down});
-    await tester.pump();
-    expect(
-      container.read(_probeProvider).entryOf('a').phase,
-      ProbePhase.failed,
-    );
-
-    moveRoute(container, 2);
-    await tester.pump(Duration.zero);
-    expect(probe.calls, ['a', 'a', 'a']);
-    probe.answer({'a': _ok(routeVersion: 2)});
-    await tester.pump();
-    expect(container.read(_probeProvider).entryOf('a').phase, ProbePhase.fresh);
-    container.dispose();
-  });
-
-  testWidgets('a failure the route moved under confirms nothing', (
-    tester,
-  ) async {
-    final container = build();
-    final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': down});
+    probe.answer({'a': failure});
     await tester.pump(probeConfirmDelay);
     moveRoute(container, 2);
-    probe.answer({'a': down});
-    await tester.pump(Duration.zero);
+    probe.answer({'a': failure});
+    await tester.pump();
     expect(container.read(_probeProvider).isLoading('a'), isTrue);
     expect(probe.calls, ['a', 'a', 'a']);
     container.dispose();
@@ -769,7 +591,7 @@ void main() {
     await tester.pump();
     probe.answer({'a': down});
     await tester.pump(probeConfirmDelay);
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
     expect(phases, [ProbePhase.probing, ProbePhase.fresh]);
@@ -913,7 +735,7 @@ void main() {
     expect(probe.calls, ['a', 'a']);
 
     probe.answer({'a': down});
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
     expect(container.read(_probeProvider).entryOf('a').phase, ProbePhase.fresh);
   });
@@ -925,7 +747,7 @@ void main() {
     probe.watch('b');
     await pumpEventQueue();
     probe.answer({'a': timedOut});
-    probe.answer({'b': _ok()});
+    probe.answer({'b': _ok('b.example:443')});
     await pumpEventQueue();
 
     trackerOf(container).markPicked();
@@ -943,9 +765,10 @@ void main() {
       ..throttle = probeThrottleDuration;
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
+    probe.moved.add('a.example:443');
     moveRoute(container, 2);
     await tester.pump();
     expect(probe.calls, ['a']);
@@ -953,7 +776,7 @@ void main() {
     trackerOf(container).markPicked();
     await tester.pump();
     expect(probe.calls, ['a', 'a']);
-    probe.answer({'a': _ok(routeVersion: 2)});
+    probe.answer({'a': _ok('a.example:443', routeVersion: 2)});
     await tester.pump();
 
     moveRoute(container, 3);
@@ -964,24 +787,27 @@ void main() {
     await tester.pump(probeThrottleDuration);
   });
 
-  testWidgets('a proxy the user switched ends the wait for a reset to settle', (
+  testWidgets('a proxy the user switched is checked without waiting', (
     tester,
   ) async {
     final container = build();
     final probe = container.read(_probeProvider.notifier)
-      ..moveSettle = probeMoveSettleDuration;
+      ..settle = probeSettleDuration;
     probe.watch('a');
     await tester.pump();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await tester.pump();
 
-    trackerOf(container).bumpHostEpoch();
+    moveRoute(container, 2);
     await tester.pump();
-    expect(probe.calls, ['a']);
+    moveRoute(container, 3);
+    await tester.pump();
+    expect(probe.checks, hasLength(1));
 
     trackerOf(container).markPicked();
     await tester.pump();
-    expect(probe.calls, ['a', 'a']);
+    expect(probe.checks, hasLength(2));
+    await tester.pump(probeSettleDuration);
   });
 
   test(
@@ -1025,7 +851,7 @@ void main() {
     probe.watch('a');
     probe.watch('b');
     await pumpEventQueue();
-    probe.answer({'b': _ok()});
+    probe.answer({'b': _ok('b.example:443')});
     await pumpEventQueue();
     probe.unwatch('a');
 
@@ -1043,7 +869,7 @@ void main() {
       final probe = container.read(_probeProvider.notifier);
       probe.watch('a');
       await pumpEventQueue();
-      probe.answer({'a': _ok()});
+      probe.answer({'a': _ok('a.example:443')});
       await pumpEventQueue();
 
       probe.refresh(['a', 'b']);
@@ -1054,8 +880,8 @@ void main() {
       expect(entry.isLoading, isTrue);
       expect(entry.value, 'ok');
 
-      probe.answer({'a': _ok()});
-      probe.answer({'b': _ok()});
+      probe.answer({'a': _ok('a.example:443')});
+      probe.answer({'b': _ok('b.example:443')});
       await pumpEventQueue();
       expect(
         container.read(_probeProvider).entryOf('b').phase,
@@ -1080,7 +906,11 @@ void main() {
     await pumpEventQueue();
     expect(probe.calls, hasLength(2));
 
-    probe.answer({'a': _ok(), 'b': _ok(), 'c': _ok(routeVersion: 0)});
+    probe.answer({
+      'a': _ok('a.example:443'),
+      'b': _ok('a.example:443'),
+      'c': _ok('a.example:443', routeVersion: 0),
+    });
     await pumpEventQueue();
     final state = container.read(_probeProvider);
     expect(state.entryOf('b').phase, ProbePhase.fresh);
@@ -1112,7 +942,7 @@ void main() {
     final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
     await pumpEventQueue();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
 
     container.read(appVisibleProvider.notifier).value = false;
@@ -1126,24 +956,24 @@ void main() {
     expect(probe.calls, hasLength(2));
   });
 
-  test('a new route version while the app is hidden waits for it', () async {
+  test('a route check that falls due while the app is hidden waits', () async {
     final container = build();
     final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
     await pumpEventQueue();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
 
     container.read(appVisibleProvider.notifier).value = false;
     moveRoute(container, 2);
     await pumpEventQueue();
-    expect(probe.calls, hasLength(1));
+    expect(probe.checks, isEmpty);
 
     container.read(appVisibleProvider.notifier).value = true;
     await pumpEventQueue();
 
-    expect(probe.calls, hasLength(2));
-    expect(probe.routes.last.routeVersion, 2);
+    expect(probe.checks, hasLength(1));
+    expect(container.read(_probeProvider).entryOf('a').stamp?.routeVersion, 2);
   });
 
   test('a target left while its re-probe waits stops loading', () async {
@@ -1151,7 +981,7 @@ void main() {
     final probe = container.read(_probeProvider.notifier);
     probe.watch('a');
     await pumpEventQueue();
-    probe.answer({'a': _ok()});
+    probe.answer({'a': _ok('a.example:443')});
     await pumpEventQueue();
 
     container.read(appVisibleProvider.notifier).value = false;
@@ -1193,45 +1023,22 @@ void main() {
   });
 
   group('with a live tracker', () {
-    late CoreMocks mocks;
-    late List<StreamController<RouteStampDto>> feeds;
-    late void Function(StreamController<RouteStampDto> feed) onFeed;
+    late _MockCore core;
 
-    setUp(() {
-      mocks = coreMocks();
-      feeds = [];
-      onFeed = (_) {};
-      when(() => mocks.api.watchRoute()).thenAnswer((_) {
-        final feed = StreamController<RouteStampDto>();
-        feeds.add(feed);
-        onFeed(feed);
-        return feed.stream;
-      });
-    });
-
-    tearDown(() {
-      for (final feed in feeds) {
-        unawaited(feed.close());
-      }
-    });
+    setUp(() => core = _MockCore());
 
     ProviderContainer live(RouteSnapshot Function() snapshot) {
-      onFeed = (feed) {
-        final current = snapshot();
-        feed.add(
-          RouteStampDto(
-            epoch: current.coreEpoch,
-            version: current.routeVersion,
-          ),
-        );
-      };
+      when(() => core.watchRoute(true)).thenAnswer((_) async => snapshot());
+      when(
+        () => core.watchRoute(false),
+      ).thenAnswer((_) async => RouteSnapshot(coreEpoch: snapshot().coreEpoch));
       final container = ProviderContainer(
         overrides: [
           initProvider.overrideWithBuild((_, _) => true),
           coreStatusProvider.overrideWithBuild((_, _) => CoreStatus.connected),
           runTimeProvider.overrideWithBuild((_, _) => 1),
           suspendProvider.overrideWithValue(false),
-          coreHandlerProvider.overrideWithValue(mocks.controller),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         ],
       );
       addTearDown(container.dispose);
@@ -1255,7 +1062,7 @@ void main() {
       });
       await pumpEventQueue();
 
-      verify(() => mocks.api.watchRoute()).called(2);
+      verify(() => core.watchRoute(true)).called(2);
       expect(container.read(routeTrackerProvider).coreEpoch, 2);
       expect(probe.calls, ['a', 'a']);
 
@@ -1275,13 +1082,18 @@ void main() {
         final container = live(
           () => const RouteSnapshot(coreEpoch: 1, routeVersion: 1),
         );
-        onFeed = (_) {};
+        final reads = <Completer<RouteSnapshot>>[];
+        when(() => core.watchRoute(true)).thenAnswer((_) {
+          final read = Completer<RouteSnapshot>();
+          reads.add(read);
+          return read.future;
+        });
         final probe = container.read(_probeProvider.notifier);
         probe.watch('a');
         await pumpEventQueue();
-        feeds.last.add(const RouteStampDto(epoch: 1, version: 1));
+        reads.last.complete(const RouteSnapshot(coreEpoch: 1, routeVersion: 1));
         await pumpEventQueue();
-        probe.answer({'a': _ok()});
+        probe.answer({'a': _ok('a.example:443')});
         await pumpEventQueue();
 
         container.read(appVisibleProvider.notifier).value = false;
@@ -1291,7 +1103,7 @@ void main() {
         await pumpEventQueue();
         expect(probe.calls, hasLength(1));
 
-        feeds.last.add(const RouteStampDto(epoch: 1, version: 2));
+        reads.last.complete(const RouteSnapshot(coreEpoch: 1, routeVersion: 2));
         await pumpEventQueue();
         expect(probe.calls, hasLength(2));
       },
@@ -1306,7 +1118,7 @@ void main() {
         final probe = container.read(_probeProvider.notifier);
         probe.watch('a');
         await pumpEventQueue();
-        probe.answer({'a': _ok()});
+        probe.answer({'a': _ok('a.example:443')});
         await pumpEventQueue();
 
         container.read(coreStatusProvider.notifier).value =
@@ -1335,11 +1147,11 @@ void main() {
       await pumpEventQueue();
 
       probe.unwatch('a');
-      expect(feeds.single.hasListener, isTrue);
+      verifyNever(() => core.watchRoute(false));
 
       probe.unwatch('a');
       await pumpEventQueue();
-      expect(feeds.single.hasListener, isFalse);
+      verify(() => core.watchRoute(false)).called(1);
     });
   });
 }

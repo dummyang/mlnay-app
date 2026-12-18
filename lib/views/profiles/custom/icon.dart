@@ -257,10 +257,7 @@ class _IconPickerViewState extends ConsumerState<IconPickerView> {
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             sliver: SliverToBoxAdapter(
-              child: InfoHeader(
-                info: Info(label: source.label),
-                padding: baseInfoEdgeInsetsOf(context),
-              ),
+              child: InfoHeader(info: Info(label: source.label)),
             ),
           ),
           _buildGrid(source, icons),

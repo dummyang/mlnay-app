@@ -1,7 +1,11 @@
-#[cfg(any(target_os = "macos", test))]
 use std::process::{Command, Stdio};
 
-pub use crate::api::proxy::ProxyCommand;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub optional: bool,
+}
 
 impl ProxyCommand {
     pub fn new<I, S>(program: &str, args: I) -> Self
@@ -17,9 +21,8 @@ impl ProxyCommand {
     }
 }
 
-/// Runs `commands` in order until one fails. A list with nothing in it
-/// configured nothing, so it fails too.
-#[cfg(any(target_os = "macos", test))]
+/// Runs `commands` in order until a required one fails. A list with nothing in
+/// it configured nothing, so it fails too.
 pub fn run_all(
     commands: impl IntoIterator<Item = ProxyCommand>,
     mut succeeds: impl FnMut(&ProxyCommand) -> bool,
@@ -27,29 +30,13 @@ pub fn run_all(
     let mut executed = false;
     for command in commands {
         executed = true;
-        if !succeeds(&command) {
+        if !succeeds(&command) && !command.optional {
             return false;
         }
     }
     executed
 }
 
-/// A stop's commands each turn off a setting of their own, so all of them run.
-#[cfg(any(target_os = "macos", test))]
-pub fn run_each(
-    commands: impl IntoIterator<Item = ProxyCommand>,
-    mut succeeds: impl FnMut(&ProxyCommand) -> bool,
-) -> bool {
-    let mut executed = false;
-    let mut all = true;
-    for command in commands {
-        executed = true;
-        all &= succeeds(&command);
-    }
-    executed && all
-}
-
-#[cfg(any(target_os = "macos", test))]
 pub fn spawn(command: &ProxyCommand) -> bool {
     Command::new(&command.program)
         .args(&command.args)
@@ -62,7 +49,7 @@ pub fn spawn(command: &ProxyCommand) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{run_all, run_each, ProxyCommand};
+    use super::{run_all, ProxyCommand};
 
     #[test]
     fn treats_an_empty_command_set_as_failure() {
@@ -86,21 +73,21 @@ mod tests {
     }
 
     #[test]
-    fn runs_every_command_past_a_failure_and_reports_it() {
+    fn carries_on_past_an_optional_command_that_fails() {
         let mut ran = Vec::new();
         let commands = [
-            ProxyCommand::new("a", ["1"]),
+            ProxyCommand {
+                optional: true,
+                ..ProxyCommand::new("a", ["1"])
+            },
             ProxyCommand::new("b", ["2"]),
-            ProxyCommand::new("c", ["3"]),
         ];
-        let result = run_each(commands, |command| {
+        let result = run_all(commands, |command| {
             ran.push(command.program.clone());
-            command.program != "b"
+            command.program != "a"
         });
-        assert!(!result);
-        assert_eq!(ran, ["a", "b", "c"]);
-        assert!(!run_each([], |_| panic!("nothing to run")));
-        assert!(run_each([ProxyCommand::new("a", ["1"])], |_| true));
+        assert!(result);
+        assert_eq!(ran, ["a", "b"]);
     }
 
     #[test]

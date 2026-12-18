@@ -53,11 +53,9 @@ else
     *) context=u:object_r:system_file:s0 ;;
   esac
 
-  mkdir -p -m 700 /data/adb
-  staging=/data/adb/.flclash-cacerts.$$
+  staging=/data/local/tmp/flclash-cacerts
   rm -rf "$staging"
   mkdir -m 700 "$staging"
-  trap 'rm -rf "$staging"' EXIT
   cp "$source"/* "$staging"/
   for old in $stale; do
     while file=$(held "$staging" "$old"); do

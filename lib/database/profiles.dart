@@ -37,9 +37,6 @@ class Profiles extends Table {
 
   BoolColumn get autoUpdate => boolean()();
 
-  BoolColumn get trustInbounds =>
-      boolean().withDefault(const Constant(false))();
-
   TextColumn get selectedMap => text().map(const StringMapConverter())();
 
   TextColumn get unfoldSet => text().map(const StringSetConverter())();
@@ -181,7 +178,6 @@ extension RawProfilExt on RawProfile {
       autoUpdateDuration: Duration(milliseconds: autoUpdateDurationMillis),
       subscriptionInfo: subscriptionInfo,
       autoUpdate: autoUpdate,
-      trustInbounds: trustInbounds,
       selectedMap: selectedMap,
       unfoldSet: unfoldSet,
       scriptId: scriptId,
@@ -205,7 +201,6 @@ extension ProfilesCompanionExt on Profile {
       autoUpdateDurationMillis: autoUpdateDuration.inMilliseconds,
       subscriptionInfo: Value(subscriptionInfo),
       autoUpdate: autoUpdate,
-      trustInbounds: Value(trustInbounds),
       selectedMap: selectedMap,
       unfoldSet: unfoldSet,
       extendType: scriptId == null ? 'standard' : 'script',

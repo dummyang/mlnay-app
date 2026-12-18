@@ -7,6 +7,7 @@ import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/pages/editor.dart';
 import 'package:fl_clash/providers/action.dart';
+import 'package:fl_clash/providers/core.dart';
 import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -17,25 +18,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 enum _ProfileField { label, url, autoUpdateInterval }
 
-Future<void> showEditProfile(BuildContext context, Profile profile) =>
-    showExtend<void>(
-      context,
-      builder: (context) => SheetProvider.of(context)!.copyWith(
-        onClose: () => Navigator.maybePop(context),
-        child: EditProfileView(profile: profile),
-      ),
-    );
-
 class EditProfileView extends ConsumerStatefulWidget {
   final Profile profile;
-  @visibleForTesting
-  final Future<FileInfo?> Function(Profile profile)? fileInfoReader;
 
-  const EditProfileView({
-    super.key,
-    required this.profile,
-    @visibleForTesting this.fileInfoReader,
-  });
+  const EditProfileView({super.key, required this.profile});
 
   @override
   ConsumerState<EditProfileView> createState() => _EditProfileViewState();
@@ -47,9 +33,8 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
   late final TextEditingController _ageSecretKeyController;
   late final TextEditingController _autoUpdateDurationController;
   late bool _autoUpdate;
-  late bool _trustInbounds;
+  Uint8List? _editedData;
   bool _attempted = false;
-  bool _saving = false;
   final _fileInfoNotifier = ValueNotifier<FileInfo?>(null);
   late SetupAction _setupAction;
   Uint8List? _fileData;
@@ -63,7 +48,6 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
       text: widget.profile.ageSecretKey,
     );
     _autoUpdate = widget.profile.autoUpdate;
-    _trustInbounds = widget.profile.trustInbounds;
     _autoUpdateDurationController = TextEditingController(
       text: widget.profile.autoUpdateDuration.inMinutes.toString(),
     );
@@ -72,11 +56,8 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
   }
 
   Future<void> _updateFileInfo() async {
-    final reader = widget.fileInfoReader;
-    final fileInfo = reader != null
-        ? await reader(widget.profile)
-        : await (await widget.profile.file).getFileInfo() ??
-              const FileInfo(size: 0);
+    final file = await widget.profile.file;
+    final fileInfo = await file.getFileInfo();
     if (!mounted) {
       return;
     }
@@ -135,30 +116,7 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
     }
   }
 
-  Future<void> _handleConfirm({bool ask = false}) async {
-    if (_saving) return;
-    setState(() => _saving = true);
-    try {
-      if (ask) {
-        final l = context.appLocalizations;
-        final answer = await dialogs.showMessage(
-          title: l.tip,
-          message: TextSpan(text: l.fileIsUpdate),
-          cancelText: l.no,
-        );
-        if (!mounted || answer == null) return;
-        if (!answer) {
-          _close();
-          return;
-        }
-      }
-      await _save();
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Future<void> _save() async {
+  Future<void> _handleConfirm() async {
     if (_issue(context.appLocalizations) != null) {
       setState(() {
         _attempted = true;
@@ -174,7 +132,6 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
       ageSecretKey: _ageSecretKeyController.text.trim(),
       label: _labelController.text,
       autoUpdate: _autoUpdate,
-      trustInbounds: _trustInbounds,
       autoUpdateDuration: interval != null && interval > 0
           ? Duration(minutes: interval)
           : current.autoUpdateDuration,
@@ -194,32 +151,31 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
           profile = profile.copyWith(autoUpdate: false);
         }
       }
-      final saved = await globalState.safeRun(() async {
-        await profilesAction.saveContent(profile, _fileData!);
-        return true;
-      });
-      if (saved == null) {
+      final savedProfile = await globalState.safeRun(
+        () => profile.saveFile(
+          _fileData!,
+          validate: (path, key) =>
+              ref.read(coreHandlerProvider).validateProfile(path, key),
+        ),
+      );
+      if (savedProfile == null) {
         return;
       }
+      profilesAction.putProfile(savedProfile);
     } else if (!hasUpdate) {
       profilesAction.putProfile(profile);
     } else {
       unawaited(
         globalState.safeRun(() async {
           await Future.delayed(commonDuration);
-          await profilesAction.saveProfile(profile);
+          if (hasUpdate) {
+            await profilesAction.updateProfile(profile);
+          }
         }),
       );
     }
-    if (mounted) _close();
-  }
-
-  void _close() {
-    final route = ModalRoute.of(context)!;
-    if (route.isCurrent) {
+    if (mounted) {
       Navigator.of(context).pop();
-    } else if (route.isActive) {
-      Navigator.of(context).removeRoute(route);
     }
   }
 
@@ -230,19 +186,13 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
     });
   }
 
-  void _setTrustInbounds(bool value) {
-    if (_trustInbounds == value) return;
-    setState(() {
-      _trustInbounds = value;
-    });
-  }
-
-  Future<EditorSaved?> _validate(EditorContent content) async {
-    final data = await content.readBytes();
-    if (!mounted) return null;
-    final issue = await ref
-        .read(profilesActionProvider.notifier)
-        .validateConfigWithData(data);
+  Future<void> _handleSaveEdit(BuildContext context, Uint8List data) async {
+    final issue = await globalState.safeRun(
+      () => ref
+          .read(profilesActionProvider.notifier)
+          .validateConfigWithData(data),
+      silence: false,
+    );
     if (issue != null) {
       unawaited(
         dialogs.showAlert(
@@ -250,54 +200,89 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
           message: TextSpan(text: issue),
         ),
       );
-      return null;
+      return;
     }
-    return EditorSaved(data);
+    if (context.mounted) {
+      Navigator.of(context).pop(data);
+    }
   }
 
   Future<void> _editProfileFile() async {
-    if (_saving) return;
     final title = widget.profile.label.takeFirstValid([
       widget.profile.id.toString(),
     ]);
-    final draft = _fileData;
+    final editedData = _editedData;
     final editorPage = EditorPage(
       title: title,
-      load: () async => draft != null
-          ? CodeForgeDocument.fromUtf8(draft)
+      load: () async => editedData != null
+          ? CodeForgeDocument.fromUtf8(editedData)
           : openEditorFile(
               await appPath.getProfilePath(widget.profile.id.toString()),
             ),
-      onSave: (_, content) => globalState.safeRun<EditorSaved?>(
-        () => _validate(content),
-        silence: false,
-      ),
-      confirmSave: () => dialogs.showMessage(
-        title: title,
-        message: TextSpan(text: currentAppLocalizations.hasCacheChange),
-        cancelText: currentAppLocalizations.no,
-      ),
+      onSave: (context, _, content) async {
+        final data = await content.readBytes();
+        if (context.mounted) {
+          await _handleSaveEdit(context, data);
+        }
+      },
+      onPop: (context, _, content) async {
+        final res = await dialogs.showMessage(
+          title: title,
+          message: TextSpan(text: context.appLocalizations.hasCacheChange),
+        );
+        if (res != true || !context.mounted) {
+          return true;
+        }
+        final data = await content.readBytes();
+        if (context.mounted) {
+          unawaited(_handleSaveEdit(context, data));
+        }
+        return false;
+      },
     );
-    final data = await BaseNavigator.push<Uint8List>(context, editorPage);
-    if (data != null) _setFileData(data);
-  }
-
-  Future<void> _uploadProfileFile() async {
-    if (_saving) return;
-    final platformFile = await globalState.safeRun(picker.pickerFile);
-    if (platformFile == null) return;
-    _setFileData(await platformFile.readBytes());
-  }
-
-  void _setFileData(Uint8List data) {
-    if (!mounted) return;
+    final data = await pushNestedPage<Uint8List>(context, editorPage);
+    if (data == null || !mounted) {
+      return;
+    }
+    _editedData = data;
     setState(() {
       _fileData = data;
     });
     _fileInfoNotifier.value = _fileInfoNotifier.value?.copyWith(
-      size: data.length,
+      size: _fileData?.length ?? 0,
       lastModified: DateTime.now(),
     );
+  }
+
+  Future<void> _uploadProfileFile() async {
+    final platformFile = await globalState.safeRun(picker.pickerFile);
+    if (platformFile == null) return;
+    final fileData = await platformFile.readBytes();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _fileData = fileData;
+    });
+    _fileInfoNotifier.value = _fileInfoNotifier.value?.copyWith(
+      size: _fileData?.length ?? 0,
+      lastModified: DateTime.now(),
+    );
+  }
+
+  Future<void> _handleBack() async {
+    final appLocalizations = context.appLocalizations;
+    final res = await dialogs.showMessage(
+      title: appLocalizations.tip,
+      message: TextSpan(text: appLocalizations.fileIsUpdate),
+    );
+    if (res == true) {
+      unawaited(_handleConfirm());
+    } else {
+      if (mounted) {
+        Navigator.of(context).pop();
+      }
+    }
   }
 
   @override
@@ -349,20 +334,6 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
               ),
           ],
         ),
-      if (isUrl)
-        generateSection(
-          items: [
-            FormRow(
-              title: appLocalizations.trustSubscription,
-              onPressed: () => _setTrustInbounds(!_trustInbounds),
-              trailing: Switch(
-                value: _trustInbounds,
-                onChanged: _setTrustInbounds,
-              ),
-            ),
-          ],
-          footer: appLocalizations.trustSubscriptionDesc,
-        ),
       generateSection(
         items: [
           _ProfileFileItem(
@@ -373,21 +344,21 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
         ],
       ),
     ];
-    final page = FocusTraversalGroup(
+    return FocusTraversalGroup(
       policy: PageTraversalPolicy(),
       child: PageFocusScope(
         child: PopGuard(
-          onPop: _fileData == null && !_saving
+          onPop: _fileData == null
               ? null
               : (_) {
-                  unawaited(_handleConfirm(ask: true));
+                  _handleBack();
                   return false;
                 },
           child: Scaffold(
             title: appLocalizations.edit,
             confirmationAction: IconButtonData(
               glyph: AppGlyphs.check,
-              onPressed: _saving ? null : _handleConfirm,
+              onPressed: _handleConfirm,
               tooltip: appLocalizations.save,
             ),
             body: Builder(
@@ -405,10 +376,6 @@ class _EditProfileViewState extends ConsumerState<EditProfileView> {
           ),
         ),
       ),
-    );
-    return ExcludeFocus(
-      excluding: _saving,
-      child: AbsorbPointer(absorbing: _saving, child: page),
     );
   }
 }
@@ -495,7 +462,6 @@ class _ProfileUrlField extends StatelessWidget {
         keyboardType: TextInputType.url,
         textInputAction: TextInputAction.next,
         autocorrect: false,
-        enableIMEPersonalizedLearning: false,
         inputFormatters: TextInputLimits.limit(TextInputLimits.url),
         onChanged: onChanged,
       ),

@@ -231,9 +231,6 @@ String trackerLifetimeText(TrackerInfo trackerInfo, DateTime now) {
   return '${elapsed ~/ 3600}:${twoDigits(elapsed ~/ 60 % 60)}:$seconds';
 }
 
-String trackerTotalText(TrackerInfo trackerInfo) =>
-    (trackerInfo.upload + trackerInfo.download).traffic.show;
-
 String trackerSpeedText(TrackerInfo trackerInfo) {
   final speed =
       (trackerInfo.uploadSpeed ?? 0) + (trackerInfo.downloadSpeed ?? 0);
@@ -241,12 +238,12 @@ String trackerSpeedText(TrackerInfo trackerInfo) {
 }
 
 /// How many failed dials to the same target each merged row stands for.
-class TrackerRepeats extends InheritedModel<int> {
-  final Map<int, int> counts;
+class TrackerRepeats extends InheritedModel<String> {
+  final Map<String, int> counts;
 
   const TrackerRepeats({super.key, required this.counts, required super.child});
 
-  static int of(BuildContext context, int id) =>
+  static int of(BuildContext context, String id) =>
       InheritedModel.inheritFrom<TrackerRepeats>(
         context,
         aspect: id,
@@ -260,7 +257,7 @@ class TrackerRepeats extends InheritedModel<int> {
   @override
   bool updateShouldNotifyDependent(
     TrackerRepeats oldWidget,
-    Set<int> dependencies,
+    Set<String> dependencies,
   ) => dependencies.any((id) => counts[id] != oldWidget.counts[id]);
 }
 
@@ -275,6 +272,7 @@ List<Widget> trackerLabels(
       if (trackerInfo.failure case final failure?)
         RecordLabel(label: failure.kind.label, tone: RecordTone.error),
     if (repeats > 1) RecordLabel(label: '×$repeats'),
-    if (trackerInfo.metadata.mitm) const RecordLabel(label: 'MITM'),
+    if (rsFeature && trackerInfo.metadata.mitm)
+      const RecordLabel(label: 'MITM'),
   ];
 }

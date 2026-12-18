@@ -71,7 +71,6 @@ void main() {
             child: RuleItem(
               isSelected: false,
               rule: Rule(content: 'example.com', ruleTarget: target),
-              meshOutbounds: const [],
               onSelected: () {},
               onEdit: (_) {},
             ),
@@ -100,7 +99,6 @@ void main() {
                   ruleAction: RuleAction.MATCH,
                   ruleTarget: 'DIRECT',
                 ),
-                meshOutbounds: const [],
                 onSelected: () {},
                 onEdit: (_) {},
               ),
@@ -135,7 +133,6 @@ void main() {
                   content: 'example',
                   ruleTarget: 'Singapore-Auto-Select',
                 ),
-                meshOutbounds: const [],
                 onSelected: () {},
                 onEdit: (_) {},
               ),

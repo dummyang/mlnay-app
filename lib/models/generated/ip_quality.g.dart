@@ -6,22 +6,29 @@ part of '../ip_quality.dart';
 // JsonSerializableGenerator
 // **************************************************************************
 
-_IpSourceReport _$IpSourceReportFromJson(Map<String, dynamic> json) =>
-    _IpSourceReport(
-      source: $enumDecode(_$IpQualitySourceEnumMap, json['source']),
-      vpn: json['vpn'] as bool?,
-      proxy: json['proxy'] as bool?,
-      tor: json['tor'] as bool?,
-      abuser: json['abuser'] as bool?,
-    );
+_IpQuality _$IpQualityFromJson(Map<String, dynamic> json) => _IpQuality(
+  ip: json['ip'] as String,
+  source: $enumDecode(_$IpQualitySourceEnumMap, json['source']),
+  type: $enumDecode(_$IpTypeEnumMap, json['type']),
+  organization: json['organization'] as String?,
+  asn: (json['asn'] as num?)?.toInt(),
+  isProxy: json['isProxy'] as bool? ?? false,
+  isVpn: json['isVpn'] as bool? ?? false,
+  isTor: json['isTor'] as bool? ?? false,
+  isAbuser: json['isAbuser'] as bool? ?? false,
+);
 
-Map<String, dynamic> _$IpSourceReportToJson(_IpSourceReport instance) =>
+Map<String, dynamic> _$IpQualityToJson(_IpQuality instance) =>
     <String, dynamic>{
+      'ip': instance.ip,
       'source': _$IpQualitySourceEnumMap[instance.source]!,
-      'vpn': instance.vpn,
-      'proxy': instance.proxy,
-      'tor': instance.tor,
-      'abuser': instance.abuser,
+      'type': _$IpTypeEnumMap[instance.type]!,
+      'organization': instance.organization,
+      'asn': instance.asn,
+      'isProxy': instance.isProxy,
+      'isVpn': instance.isVpn,
+      'isTor': instance.isTor,
+      'isAbuser': instance.isAbuser,
     };
 
 const _$IpQualitySourceEnumMap = {
@@ -32,25 +39,6 @@ const _$IpQualitySourceEnumMap = {
   IpQualitySource.proxyCheck: 'proxyCheck',
   IpQualitySource.ipApiIs: 'ipApiIs',
 };
-
-_IpQuality _$IpQualityFromJson(Map<String, dynamic> json) => _IpQuality(
-  ip: json['ip'] as String,
-  type: $enumDecode(_$IpTypeEnumMap, json['type']),
-  reports: (json['reports'] as List<dynamic>)
-      .map((e) => IpSourceReport.fromJson(e as Map<String, dynamic>))
-      .toList(),
-  organization: json['organization'] as String?,
-  asn: (json['asn'] as num?)?.toInt(),
-);
-
-Map<String, dynamic> _$IpQualityToJson(_IpQuality instance) =>
-    <String, dynamic>{
-      'ip': instance.ip,
-      'type': _$IpTypeEnumMap[instance.type]!,
-      'reports': instance.reports,
-      'organization': instance.organization,
-      'asn': instance.asn,
-    };
 
 const _$IpTypeEnumMap = {
   IpType.residential: 'residential',

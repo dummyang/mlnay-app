@@ -13,11 +13,11 @@ class DashboardColors {
     required this.thumb,
     required this.series2,
     required this.ok,
-    required this.okFill,
-    required this.onOkFill,
+    required this.okContainer,
+    required this.onOkContainer,
     required this.warn,
-    required this.warnFill,
-    required this.onWarnFill,
+    required this.warnContainer,
+    required this.onWarnContainer,
   });
 
   factory DashboardColors.of(BuildContext context) {
@@ -35,11 +35,11 @@ class DashboardColors {
         card,
       ),
       ok: colorScheme.success,
-      okFill: colorScheme.successFill,
-      onOkFill: colorScheme.onSuccessFill,
+      okContainer: colorScheme.successContainer,
+      onOkContainer: colorScheme.onSuccessContainer,
       warn: colorScheme.warning,
-      warnFill: colorScheme.warningFill,
-      onWarnFill: colorScheme.onWarningFill,
+      warnContainer: colorScheme.warningContainer,
+      onWarnContainer: colorScheme.onWarningContainer,
     );
   }
 
@@ -53,11 +53,11 @@ class DashboardColors {
   final Color thumb;
   final Color series2;
   final Color ok;
-  final Color okFill;
-  final Color onOkFill;
+  final Color okContainer;
+  final Color onOkContainer;
   final Color warn;
-  final Color warnFill;
-  final Color onWarnFill;
+  final Color warnContainer;
+  final Color onWarnContainer;
 }
 
 /// Values are the design's CSS shadows. A CSS blur is twice its sigma while
@@ -69,11 +69,6 @@ abstract final class DashboardShadows {
 
   static List<BoxShadow> e2(BuildContext context) =>
       context.colorScheme.brightness == Brightness.dark ? _e2Dark : _e2Light;
-
-  static List<BoxShadow> mark(BuildContext context) =>
-      context.colorScheme.brightness == Brightness.dark
-      ? _markDark
-      : _markLight;
 
   static BoxShadow _shadow(
     int alpha,
@@ -105,10 +100,6 @@ abstract final class DashboardShadows {
   ];
 
   static final _e2Dark = [_shadow(0x80, 2, 6), _shadow(0xB3, 32, 64, -12)];
-
-  static final _markLight = [_shadow(0x14, 1, 2), _shadow(0x24, 4, 10)];
-
-  static final _markDark = [_shadow(0x36, 1, 2), _shadow(0x5C, 4, 10)];
 }
 
 /// Off the [AppCorner] scale: a dashboard card is taller than any other
@@ -121,13 +112,6 @@ abstract final class DashboardCorner {
   static const tab = 16.0;
   static const tableHeader = 12.0;
   static const badge = 14.0;
-}
-
-/// What the app's large cards, the dashboard's, the usage summary and the
-/// requests detail pane, pad their content by: a phone's and a desktop's.
-abstract final class LargeCardInsets {
-  static const narrow = EdgeInsets.symmetric(horizontal: 20, vertical: 18);
-  static const wide = EdgeInsets.symmetric(horizontal: 22, vertical: 20);
 }
 
 final _groupedFormat = NumberFormat.decimalPattern('en');

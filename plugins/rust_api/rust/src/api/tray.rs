@@ -64,10 +64,8 @@ pub fn tray_signals(sink: StreamSink<TraySignal, SseCodec>) {
     tray::listen(sink);
 }
 
-/// `Err` when nothing was shown; `Ok(Some(reason))` when the tray was shown
-/// without its icon image, which Linux can still name.
 #[frb(sync)]
-pub fn show_tray(content: TrayContent) -> Result<Option<String>, String> {
+pub fn show_tray(content: TrayContent) -> Result<(), String> {
     tray::show(content)
 }
 

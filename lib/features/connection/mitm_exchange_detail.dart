@@ -1,6 +1,5 @@
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/mitm_body.dart';
-import 'package:fl_clash/core/error_message.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
@@ -9,7 +8,6 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import 'core_session_builder.dart';
 import 'detail_tabs.dart';
 import 'mitm_body.dart';
 import 'mitm_exchange_menu.dart';
@@ -18,7 +16,7 @@ import 'mitm_timing.dart';
 import 'related_connections.dart';
 import 'tracker_clock.dart';
 
-class MitmExchangeView extends StatelessWidget {
+class MitmExchangeView extends ConsumerWidget {
   final int id;
 
   /// Pushed over a connection beside the list rather than opened in a sheet,
@@ -38,12 +36,10 @@ class MitmExchangeView extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => CoreSessionBuilder(builder: _build);
-
-  Widget _build(BuildContext context, WidgetRef ref, bool ended) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final value = ended ? null : ref.watch(mitmExchangeProvider(id));
-    final exchange = value?.value;
+    final value = ref.watch(mitmExchangeProvider(id));
+    final exchange = value.value;
     final modules = watchLocalMitmModules(ref);
     final menu = exchange == null
         ? null
@@ -62,7 +58,7 @@ class MitmExchangeView extends StatelessWidget {
     final content = ListTextScope(
       scale: ListTextScale.compact,
       child: NullStatusSwitcher(
-        isLoading: value != null && value.isLoading && !value.hasValue,
+        isLoading: value.isLoading && !value.hasValue,
         isEmpty: exchange == null,
         nullStatus: NullStatus(
           label: appLocalizations.httpRequestCleared,
@@ -181,20 +177,6 @@ class _MitmExchangeDetail extends StatelessWidget {
                 value: exchange.error,
                 copyable: true,
               ),
-            if (exchange.route case final route?) ...[
-              if (route.rule.isNotEmpty)
-                DetailRow.text(
-                  title: appLocalizations.rule,
-                  value: route.rulePayload.isEmpty
-                      ? route.rule
-                      : '${route.rule}(${route.rulePayload})',
-                ),
-              if (route.chains.isNotEmpty)
-                DetailRow.text(
-                  title: appLocalizations.proxyChains,
-                  value: route.chains.reversed.join(' → '),
-                ),
-            ],
             DetailRow.text(
               title: appLocalizations.creationTime,
               value: exchange.start.showFull,
@@ -231,17 +213,14 @@ class _MitmExchangeDetail extends StatelessWidget {
                       RecordLabel(
                         label: _phaseLabel(appLocalizations, action.phase),
                       ),
-                    if (action.module.isNotEmpty)
-                      RecordLabel(
-                        label: appLocalizations.mitmActionModule(action.module),
-                      ),
                   ],
                 ),
             ],
           ),
-        if (exchange.connectionId case final id? when showsConnection)
+        if (showsConnection && exchange.connection.isNotEmpty)
           Consumer(
             builder: (context, ref, _) {
+              final id = exchange.connection;
               final kept = ref.watch(
                 requestsProvider.select((log) => log[id] != null),
               );

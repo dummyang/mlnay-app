@@ -29,11 +29,7 @@ class _AddedRulesContentState extends ConsumerState<AddedRulesContent> {
     ]);
     final res = await showFormSheet<Rule>(
       context: context,
-      builder: (_) => RuleForm(
-        rule: rule,
-        exits: exits,
-        meshOutbounds: ref.read(meshOutboundsProvider),
-      ),
+      builder: (_) => RuleForm(rule: rule, exits: exits),
     );
     if (res == null) {
       return;
@@ -97,12 +93,7 @@ class _AddedRulesContentState extends ConsumerState<AddedRulesContent> {
     _profileId = ProfileIdProvider.of(context)!.profileId;
   }
 
-  Widget _buildRuleItem(
-    List<Rule> rules,
-    int index,
-    Set<dynamic> selected,
-    List<String> meshOutbounds,
-  ) {
+  Widget _buildRuleItem(List<Rule> rules, int index, Set<dynamic> selected) {
     final rule = rules[index];
     return ReorderDragStartListener(
       key: ObjectKey(rule),
@@ -115,7 +106,6 @@ class _AddedRulesContentState extends ConsumerState<AddedRulesContent> {
             isEditing: selected.isNotEmpty,
             isSelected: selected.contains(rule.id),
             rule: rule,
-            meshOutbounds: meshOutbounds,
             onSelected: () {
               _handleSelected(rule.id);
             },
@@ -134,7 +124,6 @@ class _AddedRulesContentState extends ConsumerState<AddedRulesContent> {
     _profileId = ProfileIdProvider.of(context)!.profileId;
     final addedRules = ref.watch(profileRulesProvider(_profileId)).value ?? [];
     final selectedRules = ref.watch(itemsProvider(_key));
-    final meshOutbounds = ref.watch(meshOutboundsProvider);
     return PopGuard(
       onPop: selectedRules.isEmpty
           ? null
@@ -181,9 +170,9 @@ class _AddedRulesContentState extends ConsumerState<AddedRulesContent> {
           SliverPrismReorderableList(
             itemCount: addedRules.length,
             itemBuilder: (_, index) =>
-                _buildRuleItem(addedRules, index, selectedRules, meshOutbounds),
+                _buildRuleItem(addedRules, index, selectedRules),
             proxyDecorator: (child, index, animation) => commonProxyDecorator(
-              _buildRuleItem(addedRules, index, selectedRules, meshOutbounds),
+              _buildRuleItem(addedRules, index, selectedRules),
               index,
               animation,
             ),
@@ -279,9 +268,7 @@ class ExitsSection extends ConsumerWidget {
     final own = ref.watch(profileRulesProvider(profileId)).value ?? const [];
     final global = ref.watch(globalRulesProvider).value ?? const [];
     final disabled =
-        (ref.watch(profileDisabledRuleIdsProvider(profileId)).value ??
-                const <int>[])
-            .toSet();
+        ref.watch(profileDisabledRuleIdsProvider(profileId)).value ?? const [];
     return {
       ...customExitsOf([
         ...own,
@@ -344,7 +331,6 @@ class ExitsSection extends ConsumerWidget {
                 items: [
                   for (final name in RuleTarget.ruleTargetNames)
                     if (!groupTypes.containsKey(name)) name,
-                  ...ref.watch(meshOutboundsProvider),
                 ],
               ),
               SelectionSection(
@@ -395,9 +381,7 @@ class ExitsSection extends ConsumerWidget {
   }) {
     bool usable(String? name) =>
         name != null &&
-        (RuleTarget.ruleTargets.contains(name) ||
-            ref.watch(meshOutboundsProvider).contains(name) ||
-            names!.contains(name));
+        (RuleTarget.ruleTargets.contains(name) || names!.contains(name));
     final invalid = names != null && target != null && !usable(target);
     final actual = names == null || (target != null && !invalid)
         ? null
@@ -471,9 +455,8 @@ class _GlobalAddedRulesItem extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final rules = ref.watch(globalRulesProvider).value ?? const <Rule>[];
     final disabled =
-        (ref.watch(profileDisabledRuleIdsProvider(profileId)).value ??
-                const <int>[])
-            .toSet();
+        ref.watch(profileDisabledRuleIdsProvider(profileId)).value ??
+        const <int>[];
     final enabled = rules.where((rule) => !disabled.contains(rule.id)).length;
     return ListItem.open(
       title: Text(context.appLocalizations.controlGlobalAddedRules),

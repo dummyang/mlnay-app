@@ -16,7 +16,6 @@ extension _RendererPointer on _CodeFieldRenderer {
     if (_pastCut(content)) _showWholeLines();
     switch (event.buttons) {
       case kSecondaryButton:
-        _takeFocusOnPress(event);
         _openContextMenu(position);
       case kPrimaryButton:
         _onPrimaryDown(event, content);
@@ -34,24 +33,15 @@ extension _RendererPointer on _CodeFieldRenderer {
     return _foldIconAt(position, _lineAtY(content.dy));
   }
 
-  // A text field that held focus lets go of it when the press reaches the
-  // tap regions, after this object in the hit path, and its scope would take
-  // focus over a request made here; the gesture recognizers see it later.
-  void _takeFocusOnPress(PointerDownEvent event) {
-    controller.suggestionsNotifier.value = null;
-    final router = GestureBinding.instance.pointerRouter;
-    void take(PointerEvent _) {
-      router.removeRoute(event.pointer, take);
-      if (!(controller.connection?.attached ?? false) || !focusNode.hasFocus) {
-        focusNode.requestFocus();
-      }
+  void _takeFocus() {
+    if (!(controller.connection?.attached ?? false) || !focusNode.hasFocus) {
+      focusNode.requestFocus();
     }
-
-    router.addRoute(event.pointer, take);
+    controller.suggestionsNotifier.value = null;
   }
 
   void _onPrimaryDown(PointerDownEvent event, Offset content) {
-    _takeFocusOnPress(event);
+    _takeFocus();
     _onetap.addPointer(event);
 
     final position = event.localPosition;

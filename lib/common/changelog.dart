@@ -4,7 +4,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/changelog.dart';
 
-import 'print.dart';
+import 'common.dart';
 
 const releaseChangelogJsonMarker = '<!-- flclash:changelog:json';
 

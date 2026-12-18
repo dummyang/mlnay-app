@@ -33,13 +33,9 @@ class FilesProvider : DocumentsProvider() {
         sortOrder: String?,
     ): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_COLUMNS)
-        val root = filesRoot()
-        val parentFile = resolveFile(parentDocumentId, root)
+        val parentFile = resolveFile(parentDocumentId)
         parentFile.listFiles()?.forEach { file ->
-            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
-            if (!isProtectedFilesProviderPath(root, canonical)) {
-                includeFile(result, canonical)
-            }
+            includeFile(result, file)
         }
         return result
     }
@@ -94,19 +90,17 @@ class FilesProvider : DocumentsProvider() {
         }
     }
 
-    private fun filesRoot(): File =
-        context?.filesDir?.canonicalFile
+    private fun resolveFile(documentId: String): File {
+        val root = context?.filesDir?.canonicalFile
             ?: throw FileNotFoundException("App files directory is unavailable")
-
-    private fun resolveFile(documentId: String, root: File = filesRoot()): File {
         val file = try {
             if (documentId == ROOT_DOCUMENT_ID) root else File(documentId).canonicalFile
         } catch (error: IOException) {
             throw FileNotFoundException(error.message).apply { initCause(error) }
         }
         val isInsideRoot = file == root || file.path.startsWith("${root.path}${File.separator}")
-        if (!isInsideRoot || isProtectedFilesProviderPath(root, file)) {
-            throw FileNotFoundException("Document is outside the allowed app files directory")
+        if (!isInsideRoot) {
+            throw FileNotFoundException("Document is outside the app files directory")
         }
         return file
     }
@@ -131,24 +125,4 @@ class FilesProvider : DocumentsProvider() {
             DocumentsContract.Root.COLUMN_DOCUMENT_ID,
         )
     }
-}
-
-internal fun isProtectedFilesProviderPath(root: File, file: File): Boolean {
-    if (file == root) {
-        return false
-    }
-    val prefix = "${root.path}${File.separator}"
-    if (!file.path.startsWith(prefix)) {
-        return true
-    }
-    val segments = file.path.removePrefix(prefix).split(File.separator)
-    val firstSegment = segments.first()
-    if (firstSegment == "mitm") {
-        val name = segments.getOrNull(1) ?: return false
-        return segments.size == 2 &&
-            (name == "ca.key" || name == "ca.crt" || name.startsWith(".ca.key.") || name.startsWith(".ca.crt."))
-    }
-    return firstSegment.startsWith("database.sqlite") ||
-        firstSegment == "shared_preferences.json" ||
-        firstSegment == "FlClash.lock"
 }

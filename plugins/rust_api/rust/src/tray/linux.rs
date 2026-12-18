@@ -5,11 +5,8 @@
 use super::emit;
 use crate::api::tray::{TrayContent, TrayItem, TrayItemKind, TraySignalKind};
 use ksni::menu::{CheckmarkItem, MenuItem, StandardItem, SubMenu};
-use ksni::{Category, Handle, Icon, ToolTip, TrayMethods};
-use std::ffi::{CStr, CString};
-use std::os::unix::ffi::OsStrExt;
+use ksni::{Category, Handle, ToolTip, TrayMethods};
 use std::path::Path;
-use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -17,31 +14,20 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 enum Command {
-    Show(Item),
+    Show(TrayContent),
     Hide,
 }
 
 static COMMANDS: OnceLock<Option<UnboundedSender<Command>>> = OnceLock::new();
 
-pub fn show(content: TrayContent) -> Result<Option<String>, String> {
-    let (item, degraded) = prepare(content)?;
-    let commands = commands().ok_or("the tray thread did not start")?;
-    commands
-        .send(Command::Show(item))
-        .map_err(|_| "the tray thread has stopped")?;
-    Ok(degraded)
-}
-
-fn prepare(content: TrayContent) -> Result<(Item, Option<String>), String> {
-    let file = Path::new(&content.image.path);
-    if !file.is_file() {
+pub fn show(content: TrayContent) -> Result<(), String> {
+    if !Path::new(&content.image.path).is_file() {
         return Err(format!("no icon file at {}", content.image.path));
     }
-    let (pixmap, degraded) = match load_icon(file) {
-        Ok(icon) => (vec![icon], None),
-        Err(reason) => (Vec::new(), Some(reason)),
-    };
-    Ok((Item { content, pixmap }, degraded))
+    let commands = commands().ok_or("the tray thread did not start")?;
+    commands
+        .send(Command::Show(content))
+        .map_err(|_| "the tray thread has stopped".into())
 }
 
 pub fn set_title(_title: String) -> bool {
@@ -78,12 +64,12 @@ fn commands() -> Option<&'static UnboundedSender<Command>> {
 // `show` answered before a spawn can fail (no bus or watcher yet at sign-in).
 async fn serve(mut inbox: UnboundedReceiver<Command>) {
     let mut shown: Option<Handle<Item>> = None;
-    let mut unshown: Option<Item> = None;
+    let mut unshown: Option<TrayContent> = None;
     loop {
         let next = match unshown.take() {
-            Some(wanted) => tokio::select! {
+            Some(content) => tokio::select! {
                 command = inbox.recv() => command,
-                () = tokio::time::sleep(RETRY_INTERVAL) => Some(Command::Show(wanted)),
+                () = tokio::time::sleep(RETRY_INTERVAL) => Some(Command::Show(content)),
             },
             None => inbox.recv().await,
         };
@@ -94,21 +80,24 @@ async fn serve(mut inbox: UnboundedReceiver<Command>) {
             command = newer;
         }
         match command {
-            Command::Show(wanted) => {
-                let mut pending = Some(wanted);
+            Command::Show(content) => {
+                let mut pending = Some(content);
                 if let Some(handle) = &shown {
                     handle
                         .update(|item| {
-                            if let Some(wanted) = pending.take() {
-                                *item = wanted;
+                            if let Some(content) = pending.take() {
+                                item.content = content;
                             }
                         })
                         .await;
                 }
-                if let Some(wanted) = pending {
-                    match wanted.clone().assume_sni_available(true).spawn().await {
+                if let Some(content) = pending {
+                    let item = Item {
+                        content: content.clone(),
+                    };
+                    match item.assume_sni_available(true).spawn().await {
                         Ok(handle) => shown = Some(handle),
-                        Err(_) => unshown = Some(wanted),
+                        Err(_) => unshown = Some(content),
                     }
                 }
             }
@@ -121,10 +110,8 @@ async fn serve(mut inbox: UnboundedReceiver<Command>) {
     }
 }
 
-#[derive(Clone)]
 struct Item {
     content: TrayContent,
-    pixmap: Vec<Icon>,
 }
 
 impl ksni::Tray for Item {
@@ -148,18 +135,14 @@ impl ksni::Tray for Item {
         self.content.tool_tip.clone()
     }
 
+    // An absolute path goes through the theme path, as libappindicator does
+    // with one, so no image decoder is needed here.
     fn icon_theme_path(&self) -> String {
         icon_parts(&self.content.image.path).0
     }
 
     fn icon_name(&self) -> String {
         icon_parts(&self.content.image.path).1
-    }
-
-    // Hosts fall back to the pixmap when the name lookup fails, as Cinnamon's
-    // xapp-sn-watcher does.
-    fn icon_pixmap(&self) -> Vec<Icon> {
-        self.pixmap.clone()
     }
 
     fn tool_tip(&self) -> ToolTip {
@@ -229,62 +212,6 @@ fn icon_parts(path: &str) -> (String, String) {
     (directory.into_owned(), name.into_owned())
 }
 
-fn load_icon(file: &Path) -> Result<Icon, String> {
-    let name = CString::new(file.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let mut error = null_mut();
-    let pixbuf = unsafe { gdk_pixbuf_sys::gdk_pixbuf_new_from_file(name.as_ptr(), &mut error) };
-    if pixbuf.is_null() {
-        let message = if error.is_null() {
-            String::new()
-        } else {
-            let message = unsafe { CStr::from_ptr((*error).message) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { glib_sys::g_error_free(error) };
-            message
-        };
-        return Err(format!("{} could not be loaded: {message}", file.display()));
-    }
-    let icon = unsafe {
-        let pixbuf = pixbuf.cast_const();
-        let pixels = std::slice::from_raw_parts(
-            gdk_pixbuf_sys::gdk_pixbuf_read_pixels(pixbuf),
-            gdk_pixbuf_sys::gdk_pixbuf_get_byte_length(pixbuf),
-        );
-        if gdk_pixbuf_sys::gdk_pixbuf_get_bits_per_sample(pixbuf) != 8 {
-            Err(format!("{} is not 8 bits per sample", file.display()))
-        } else {
-            Ok(argb_icon(
-                gdk_pixbuf_sys::gdk_pixbuf_get_width(pixbuf),
-                gdk_pixbuf_sys::gdk_pixbuf_get_height(pixbuf),
-                gdk_pixbuf_sys::gdk_pixbuf_get_rowstride(pixbuf) as usize,
-                gdk_pixbuf_sys::gdk_pixbuf_get_n_channels(pixbuf) as usize,
-                pixels,
-            ))
-        }
-    };
-    unsafe { gobject_sys::g_object_unref(pixbuf.cast()) };
-    icon
-}
-
-// `pixels` is gdk-pixbuf's layout: straight-alpha RGB(A) rows `rowstride`
-// apart, the last one unpadded. SNI wants ARGB32 in network byte order.
-fn argb_icon(width: i32, height: i32, rowstride: usize, channels: usize, pixels: &[u8]) -> Icon {
-    let row_bytes = width as usize * channels;
-    let mut data = Vec::with_capacity(width as usize * height as usize * 4);
-    for row in pixels.chunks(rowstride).take(height as usize) {
-        for pixel in row[..row_bytes].chunks_exact(channels) {
-            let alpha = if channels == 4 { pixel[3] } else { u8::MAX };
-            data.extend_from_slice(&[alpha, pixel[0], pixel[1], pixel[2]]);
-        }
-    }
-    Icon {
-        width,
-        height,
-        data,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,11 +228,12 @@ mod tests {
         }
     }
 
-    fn tray_content(path: &str) -> TrayContent {
-        TrayContent {
+    #[test]
+    fn a_missing_icon_file_is_named_in_the_error() {
+        let content = TrayContent {
             id: String::new(),
             image: crate::api::tray::TrayImage {
-                path: path.into(),
+                path: "/nonexistent/status_1.png".into(),
                 pngs: Vec::new(),
                 template: false,
                 size: 16,
@@ -314,13 +242,9 @@ mod tests {
             tool_tip: String::new(),
             title: String::new(),
             menu: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn a_missing_icon_file_is_named_in_the_error() {
+        };
         assert_eq!(
-            show(tray_content("/nonexistent/status_1.png")),
+            show(content),
             Err("no icon file at /nonexistent/status_1.png".into())
         );
     }
@@ -334,51 +258,6 @@ mod tests {
                 "status_1".to_owned()
             ),
         );
-    }
-
-    #[test]
-    fn an_icon_that_does_not_decode_is_still_shown_by_name() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let mut content = tray_content(&file.to_string_lossy());
-        content.menu = vec![item("Show", None)];
-        let (shown, degraded) = prepare(content).unwrap();
-        assert_eq!(ksni::Tray::icon_name(&shown), "Cargo");
-        assert!(ksni::Tray::icon_pixmap(&shown).is_empty());
-        assert_eq!(ksni::Tray::menu(&shown).len(), 1);
-        let reason = degraded.unwrap();
-        assert!(reason.starts_with(&format!("{} could not be loaded: ", file.display())));
-    }
-
-    #[test]
-    fn padded_rgba_rows_become_argb() {
-        let pixels = [
-            1, 2, 3, 4, 5, 6, 7, 8, 0xee, 0xee, //
-            9, 10, 11, 12, 13, 14, 15, 16,
-        ];
-        let icon = argb_icon(2, 2, 10, 4, &pixels);
-        assert_eq!((icon.width, icon.height), (2, 2));
-        assert_eq!(
-            icon.data,
-            [4, 1, 2, 3, 8, 5, 6, 7, 12, 9, 10, 11, 16, 13, 14, 15],
-        );
-    }
-
-    #[test]
-    fn rgb_without_alpha_is_opaque() {
-        let pixels = [1, 2, 3, 0, 4, 5, 6];
-        let icon = argb_icon(1, 2, 4, 3, &pixels);
-        assert_eq!(icon.data, [0xff, 1, 2, 3, 0xff, 4, 5, 6]);
-    }
-
-    #[test]
-    fn a_bundled_tray_png_loads_as_a_pixmap() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../assets/images/tray/unix/4.0x/status_1.png");
-        let icon = load_icon(&file).unwrap();
-        assert_eq!((icon.width, icon.height), (72, 72));
-        assert_eq!(icon.data.len(), 72 * 72 * 4);
-        let (pixels, _) = icon.data.as_chunks::<4>();
-        assert!(pixels.iter().any(|[alpha, ..]| *alpha != 0));
     }
 
     #[test]

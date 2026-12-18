@@ -73,9 +73,8 @@ dialogs, and interaction behavior.
 - User-facing text goes through ARB; use `localization` when text changes are non-trivial.
 - An asynchronous control keeps four things apart: authoritative provider/domain state; display-only state such as a
   minimum progress duration; tap policy while work or a display hold is active; and failure/disposal cleanup, in
-  `finally` or dispose for animations and timers. `HeldCoreStatus` (`lib/providers/state/system.dart`) and the proxies
-  delay test action are the reference implementations, described under User-Facing Core And Delay Feedback in
-  `.agents/architecture.md`.
+  `finally` for animations and timers. `LiveStatusButton` and the proxies delay test action are the reference implementations,
+  described under User-Facing Core And Delay Feedback in `.agents/architecture.md`.
 
 ## Corner Radii
 
@@ -133,7 +132,8 @@ chip-sized `sm` and the near-pill `md` on a 40 tall row. Reach for this only onc
 ## Verification
 
 - A behavior change gets a focused widget test covering rendering states, taps, scrolling, and empty/error states,
-  including the exception path of any async action. The `test-scope` skill says which tests and checks to run.
+  including the exception path of any async action. Run `flutter analyze` and `flutter test test/widgets/` plus the
+  tests of the touched view.
 - The scans in `test/lint/` fail on the common UI mistakes and run as part of `flutter test`: an `IconButton`
   whose icon is an icon needs a `tooltip`; a field that constructs its own controller, notifier, or focus node is released in
   the same file; a public declaration nothing references is dead. `.agents/rules.md` explains each rule and its

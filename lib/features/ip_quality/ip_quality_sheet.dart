@@ -9,7 +9,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart';
 
 import 'ip_quality_text.dart';
-import 'ip_score.dart';
 import 'labels.dart';
 
 Future<void> showIpQualitySheet(BuildContext context, {required String ip}) {
@@ -88,20 +87,40 @@ class _IpQualityDetail extends ConsumerWidget {
         top: context.contentTopPadding,
       ),
       children: [
-        const SizedBox(height: infoSectionContentGap),
-        IpScoreDial(quality: quality, failed: failed),
-        if (!failed) IpScoreBreakdown(quality: quality),
+        Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: context.listInsets.leading,
+          ).copyWith(top: infoSectionContentGap),
+          child: Text(
+            localizations.detectionTip,
+            style: context.listCaptionStyle,
+          ),
+        ),
         generateSection(
-          title: localizations.network,
+          title: localizations.basicInfo,
           items: [
             DetailRow(
               title: localizations.ipAddress,
               copyText: ip,
               value: IpQualityText(ip: ip),
             ),
-            if (!failed) ..._networkRows(context, quality),
+            if (failed)
+              DetailRow(
+                title: localizations.ipType,
+                value: Text(
+                  localizations.ipQualityFailed,
+                  style: TextStyle(color: context.colorScheme.error),
+                ),
+              )
+            else
+              ..._qualityRows(context, quality),
           ],
         ),
+        if (!failed)
+          generateSection(
+            title: localizations.network,
+            items: _networkRows(context, quality),
+          ),
         if (failed && error is IpQualityLookupException)
           generateSection(
             title: localizations.ipQualitySources,
@@ -117,13 +136,62 @@ class _IpQualityDetail extends ConsumerWidget {
           title: localizations.other,
           items: const [_HideIpItem()],
         ),
-        ListFooter(text: localizations.detectionTip, last: true),
       ],
     );
   }
 
   /// A lookup still running lays out every row it will fill, so the page
   /// keeps its height when the values arrive.
+  List<Widget> _qualityRows(BuildContext context, IpQuality? quality) {
+    final localizations = context.appLocalizations;
+    if (quality == null) {
+      return [
+        DetailRow(
+          title: localizations.ipQualityLevel,
+          value: const SkeletonText(width: 40),
+        ),
+        DetailRow(
+          title: localizations.ipType,
+          value: const SkeletonText(width: 64),
+        ),
+        DetailRow(
+          title: localizations.ipFlags,
+          value: const SkeletonText(width: 40),
+        ),
+      ];
+    }
+    final flags = [
+      if (quality.isTor) localizations.ipFlagTor,
+      if (quality.isAbuser) localizations.ipFlagAbuser,
+      if (quality.isVpn) localizations.ipFlagVpn,
+      if (quality.isProxy) localizations.ipFlagProxy,
+    ];
+    return [
+      DetailRow(
+        title: localizations.ipQualityLevel,
+        value: Text(
+          quality.level.label(context),
+          style: TextStyle(color: quality.level.color(context)),
+        ),
+      ),
+      DetailRow(
+        title: localizations.ipType,
+        value: Text(quality.type.label(context)),
+      ),
+      DetailRow(
+        title: localizations.ipFlags,
+        value: flags.isEmpty
+            ? Text(localizations.none)
+            : Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                alignment: WrapAlignment.end,
+                children: [for (final flag in flags) MetaChip(label: flag)],
+              ),
+      ),
+    ];
+  }
+
   List<Widget> _networkRows(BuildContext context, IpQuality? quality) {
     final localizations = context.appLocalizations;
     Widget valueOf(String? text, {required double width}) =>
@@ -148,11 +216,9 @@ class _IpQualityDetail extends ConsumerWidget {
         copyText: asn,
         value: valueOf(asn, width: 56),
       ),
-      DetailRow.stacked(
-        title: localizations.ipQualitySources,
-        value:
-            quality?.reports.map((report) => report.source.label).join(' · ') ??
-            '—',
+      DetailRow(
+        title: localizations.ipQualitySource,
+        value: valueOf(quality?.source.label, width: 72),
       ),
     ];
   }

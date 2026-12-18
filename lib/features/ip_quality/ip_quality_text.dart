@@ -13,7 +13,7 @@ class IpQualityText extends ConsumerWidget {
   final String ip;
   final TextStyle? style;
 
-  static const mask = '•••••';
+  static const _mask = '*****';
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -21,9 +21,12 @@ class IpQualityText extends ConsumerWidget {
     final hideIp = ref.watch(
       appSettingProvider.select((state) => state.hideIp),
     );
-    final shownIp = hideIp ? mask : ip;
-    final color = quality?.level?.color(context);
+    final shownIp = hideIp ? _mask : ip;
+    final color = quality?.level.color(context);
     var style = this.style;
+    if (hideIp) {
+      style = (style ?? const TextStyle()).toJetBrainsMono;
+    }
     if (color != null) {
       style = (style ?? const TextStyle()).copyWith(color: color);
     }

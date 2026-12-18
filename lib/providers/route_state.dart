@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:flutter/foundation.dart';
@@ -97,7 +97,7 @@ class RouteState {
 }
 
 /// The route a probe answer was produced under: the Core's counters when it
-/// started and the host's when it was sent.
+/// started, the host's when it was sent, and the connections it made.
 @immutable
 class RouteStamp {
   const RouteStamp({
@@ -105,12 +105,22 @@ class RouteStamp {
     required this.routeVersion,
     required this.hostEpoch,
     required this.proxied,
+    this.hits = const [],
   });
 
   final int coreEpoch;
   final int routeVersion;
   final int hostEpoch;
   final bool proxied;
+  final List<RouteHit> hits;
+
+  RouteStamp verifiedAt(int routeVersion) => RouteStamp(
+    coreEpoch: coreEpoch,
+    routeVersion: routeVersion,
+    hostEpoch: hostEpoch,
+    proxied: proxied,
+    hits: hits,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -118,10 +128,17 @@ class RouteStamp {
       other.coreEpoch == coreEpoch &&
       other.routeVersion == routeVersion &&
       other.hostEpoch == hostEpoch &&
-      other.proxied == proxied;
+      other.proxied == proxied &&
+      listEquals(other.hits, hits);
 
   @override
-  int get hashCode => Object.hash(coreEpoch, routeVersion, hostEpoch, proxied);
+  int get hashCode => Object.hash(
+    coreEpoch,
+    routeVersion,
+    hostEpoch,
+    proxied,
+    Object.hashAll(hits),
+  );
 }
 
 @Riverpod(keepAlive: true)
@@ -136,16 +153,14 @@ class RouteTracker extends _$RouteTracker {
 
   int _watchers = 0;
   int _generation = 0;
-  StreamSubscription<RouteStampDto>? _feed;
+  bool _syncing = false;
+  bool _resubscribe = false;
   Timer? _retry;
   int _failures = 0;
 
   @override
   RouteState build() {
-    ref.onDispose(() {
-      _cancelRetry();
-      unawaited(_feed?.cancel());
-    });
+    ref.onDispose(_cancelRetry);
     final safeMode = ref.read(safeModeProvider);
     if (safeMode) {
       ref.listen(isStartProvider, (_, _) => _scheduleSyncProxied());
@@ -238,50 +253,49 @@ class RouteTracker extends _$RouteTracker {
     }
   }
 
-  /// The first item is the Core's current counters, the rest are its moves.
-  void _subscribe() {
+  Future<void> _subscribe() async {
     _retry?.cancel();
-    _retry = null;
     if (!_ready) {
       return;
     }
+    if (_syncing) {
+      _resubscribe = true;
+      return;
+    }
+    _syncing = true;
+    _resubscribe = false;
     final generation = ++_generation;
-    unawaited(_feed?.cancel());
-    _feed = ref
-        .read(coreHandlerProvider)
-        .api
-        .watchRoute()
-        .listen(
-          (stamp) {
-            if (!ref.mounted || generation != _generation) {
-              return;
-            }
-            _failures = 0;
-            applySnapshot(routeSnapshotOf(stamp));
-          },
-          onError: (Object error) {
-            if (!ref.mounted || generation != _generation) {
-              return;
-            }
-            commonPrint.log(
-              'watchRoute failed: $error',
-              logLevel: coreFailureLogLevel(error),
-            );
-            _retryLater();
-          },
-          onDone: () {
-            if (ref.mounted && generation == _generation && _retry == null) {
-              _retryLater();
-            }
-          },
-        );
+    RouteSnapshot? snapshot;
+    try {
+      snapshot = await ref.read(coreHandlerProvider).watchRoute(true);
+    } catch (error) {
+      commonPrint.log(
+        'watchRoute failed: $error',
+        logLevel: coreFailureLogLevel(error),
+      );
+    } finally {
+      _syncing = false;
+    }
+    if (!ref.mounted) {
+      return;
+    }
+    if (generation == _generation) {
+      if (snapshot != null) {
+        _failures = 0;
+        applySnapshot(snapshot);
+      } else if (!_resubscribe) {
+        _retryLater();
+      }
+    }
+    if (_resubscribe) {
+      unawaited(_subscribe());
+    }
   }
 
   void _retryLater() {
-    _retry?.cancel();
     final delay = _retryDelays[_failures.clamp(0, _retryDelays.length - 1)];
     _failures++;
-    _retry = Timer(delay, _subscribe);
+    _retry = Timer(delay, () => unawaited(_subscribe()));
   }
 
   void _cancelRetry() {
@@ -299,15 +313,28 @@ class RouteTracker extends _$RouteTracker {
         state = state.copyWith(live: false);
       }
     });
-    unawaited(_feed?.cancel());
-    _feed = null;
+    if (ref.read(coreStatusProvider) != CoreStatus.connected) {
+      return;
+    }
+    unawaited(
+      ref
+          .read(coreHandlerProvider)
+          .watchRoute(false)
+          .then<void>(
+            (_) {},
+            onError: (Object error) {
+              commonPrint.log(
+                'watchRoute release failed: $error',
+                logLevel: coreFailureLogLevel(error),
+              );
+            },
+          ),
+    );
   }
 
   void _dropSync() {
     _cancelRetry();
     _generation++;
-    unawaited(_feed?.cancel());
-    _feed = null;
     if (state.synced || state.live) {
       state = state.copyWith(synced: false, live: false);
     }

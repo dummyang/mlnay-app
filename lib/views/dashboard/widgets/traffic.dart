@@ -73,25 +73,26 @@ class _Figure extends StatelessWidget {
   }
 }
 
-class _SpeedChart extends LineChart {
-  _SpeedChart(BuildContext context, TrafficDirection direction, this.traffics)
-    : super.monotone(
-        key: ValueKey(direction),
-        values: [for (final t in traffics.list) direction.of(t).toDouble()],
-        revision: traffics.revision,
-        capacity: traffics.maxLength,
-        minScale: _minSpeedScale,
-        color: direction.colorOf(context),
-      );
+/// The zero line is the chart's bottom: a card lets the chart bleed past its
+/// edge so idle traffic, or none sampled yet, leaves no line.
+class _SpeedChart extends StatelessWidget {
+  const _SpeedChart({required this.direction, required this.traffics});
 
+  final TrafficDirection direction;
   final FixedList<Traffic> traffics;
 
   @override
-  int? appendedSince(_SpeedChart previous) {
-    if (revision == previous.revision && traffics != previous.traffics) {
-      return null;
-    }
-    return super.appendedSince(previous);
+  Widget build(BuildContext context) {
+    return LineChart(
+      values: [
+        for (final traffic in traffics.list) direction.of(traffic).toDouble(),
+      ],
+      revision: traffics.revision,
+      capacity: traffics.maxLength,
+      minScale: _minSpeedScale,
+      baselineRatio: 1,
+      color: direction.colorOf(context),
+    );
   }
 }
 
@@ -129,7 +130,9 @@ class SpeedCard extends ConsumerWidget {
             right: -_chartBleed,
             bottom: -_chartBleed,
             height: compact ? 62 : 88,
-            child: _SpeedChart(context, direction, traffics),
+            child: RepaintBoundary(
+              child: _SpeedChart(direction: direction, traffics: traffics),
+            ),
           ),
           Padding(
             padding: padding,
@@ -272,7 +275,9 @@ class _SpeedTile extends StatelessWidget {
                 right: -_bleed,
                 top: chartTop,
                 bottom: -_bleed,
-                child: _SpeedChart(context, direction, traffics),
+                child: RepaintBoundary(
+                  child: _SpeedChart(direction: direction, traffics: traffics),
+                ),
               ),
               Padding(
                 padding: _padding,

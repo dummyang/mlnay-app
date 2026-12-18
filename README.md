@@ -1,22 +1,3 @@
-# 没来呢（mlnay-app）
-
-给小白用的对话式引导 App：像和 AI 聊天一样一问一答，陪你完成 Cloudflare
-账号注册、授权、部署与优选，最后只剩一个大大的「启动」按钮，联通海外。
-成果部署在你自己的 Cloudflare 账号里。连不上 Cloudflare 时，可由正在使用的人
-匿名批准一次临时「点火」通道（约 2 小时 / 500MB），建好自己的之后即删除——
-出海路上，互相搭把手。
-
-与[没来呢](https://mlnay.com)知识库同源：免费、共享、无需登录。
-
-## 来源与许可证
-
-本项目 fork 自 [FlClash](https://github.com/concord-net/FlClash) v0.9.5
-（稳定版，保留其 mihomo 内核与 Android VPN 层），界面改为对话向导。
-FlClash 与 mihomo 均为 GPL-3.0，本项目同样以 **GPL-3.0** 开源，
-见 [LICENSE](LICENSE)。上游 README 保留在下方。
-
----
-
 <div align="center">
 
 <img src="assets/images/icon.png" alt="FlClash" width="88">

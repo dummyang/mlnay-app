@@ -1,7 +1,4 @@
-import 'dart:async';
-
 import 'package:fl_clash/common/common.dart';
-import 'package:fl_clash/common/mitm_network.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/models/models.dart';
@@ -9,10 +6,8 @@ import 'package:fl_clash/pages/editor.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/providers/database.dart';
-import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/config/dns.dart';
-import 'package:fl_clash/views/config/override.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,11 +24,7 @@ void main() {
 
   late ProviderContainer container;
 
-  Future<void> pumpView(
-    WidgetTester tester, {
-    bool profile = false,
-    Future<MitmTakeover> Function()? takeover,
-  }) async {
+  Future<void> pumpView(WidgetTester tester, {bool profile = false}) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -41,8 +32,6 @@ void main() {
 
     container = ProviderContainer(
       overrides: [
-        if (takeover != null)
-          mitmTakeoverProvider.overrideWith((_) => takeover()),
         profilesProvider.overrideWith(
           () => TestProfiles([
             const Profile(
@@ -114,61 +103,6 @@ void main() {
           matching: find.byType(IconButton),
         ),
       );
-
-  testWidgets('DNS takeover notes update without rebuilding entries', (
-    tester,
-  ) async {
-    final pending = Completer<MitmTakeover>();
-    var response = pending.future;
-    await pumpView(tester, takeover: () => response);
-    setKeys({
-      DnsOverrideKey.respectRules,
-      DnsOverrideKey.defaultNameserver,
-      DnsOverrideKey.nameserver,
-    });
-    await tester.pumpAndSettle();
-    final l = currentAppLocalizations;
-    expect(find.text(l.respectRulesDesc), findsOneWidget);
-
-    var builds = 0;
-    final previous = debugOnRebuildDirtyWidget;
-    debugOnRebuildDirtyWidget = (element, _) {
-      if (element.widget is OverrideEntry) builds++;
-    };
-    addTearDown(() => debugOnRebuildDirtyWidget = previous);
-    const MitmTakeover empty = (keys: {}, hosts: {}, nameserverPolicy: {});
-    pending.complete(empty);
-    await tester.pumpAndSettle();
-    expect(builds, 0);
-
-    Future<void> update(Map<MitmNetworkKey, String> keys) async {
-      final MitmTakeover next = (keys: keys, hosts: {}, nameserverPolicy: {});
-      response = Future.value(next);
-      container.invalidate(mitmTakeoverProvider);
-      await tester.pumpAndSettle();
-      expect(builds, 0);
-    }
-
-    await update({
-      MitmNetworkKey.nameserver: 'Remote',
-      MitmNetworkKey.defaultNameserver: 'Local',
-    });
-    final first = 'Default Nameserver: ${l.mitmChangeReplacedBy('Local')}';
-    final second = 'Nameserver: ${l.mitmChangeReplacedBy('Remote')}';
-    expect(find.text('$first\n$second'), findsOneWidget);
-    await update({MitmNetworkKey.nameserver: 'New'});
-    final changed = 'Nameserver: ${l.mitmChangeReplacedBy('New')}';
-    expect(find.text(changed), findsOneWidget);
-    expect(find.textContaining(first), findsNothing);
-    await update({});
-    expect(find.text(changed), findsNothing);
-    expect(find.text(l.respectRulesDesc), findsOneWidget);
-
-    setKeys({DnsOverrideKey.respectRules});
-    await tester.pumpAndSettle();
-    expect(find.text('Default Nameserver'), findsNothing);
-    expect(builds, greaterThan(0));
-  });
 
   testWidgets('a key picked from the sheet starts at its default', (
     tester,
@@ -388,9 +322,6 @@ void main() {
   });
 
   Future<EditorPage> openQuickEdit(WidgetTester tester) async {
-    final ready = editorNativeReady;
-    editorNativeReady = () => false;
-    addTearDown(() => editorNativeReady = ready);
     await tester.tap(find.byTooltip(currentAppLocalizations.quickEdit));
     await tester.pumpAndSettle();
     return tester.widget<EditorPage>(find.byType(EditorPage));

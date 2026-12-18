@@ -2,13 +2,11 @@ import 'dart:io';
 
 import 'package:fl_clash/common/path.dart';
 
-/// Resolves every directory [appPath] hands out to [root], the system
-/// temporary directory to [temp] when given.
-Future<void> useAppPaths(Directory root, {Directory? temp}) {
+/// Resolves every directory [appPath] hands out to [root].
+Future<void> useAppPaths(Directory root) {
   Future<Directory> resolve() async => root;
-  Future<Directory> resolveTemp() async => temp ?? root;
   AppPath.supportDirectory = resolve;
-  AppPath.temporaryDirectory = resolveTemp;
+  AppPath.temporaryDirectory = resolve;
   AppPath.cacheDirectory = resolve;
   AppPath.downloadDirectory = resolve;
   return appPath.rebind();

@@ -1,8 +1,9 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/constant.dart';
-import 'package:fl_clash/core/service_probe.dart';
-import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/common/service_probe.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
@@ -12,30 +13,37 @@ import 'package:fl_clash/providers/routed_probe.dart';
 import 'package:fl_clash/providers/service_status.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
 
-import '../helpers/core_mocks.dart';
-import '../helpers/probe_dtos.dart';
+class _MockCore extends Mock implements CoreHandlerInterface {}
 
-ServiceItem _item(String name, {String status = 'available'}) => serviceItem(
-  name,
-  status: status,
-  delay: 12,
-  chains: const ['HK-01'],
-  checkedAt: 1700000000000,
-);
+ServiceCheckItem _item(String name, {String status = 'available'}) =>
+    ServiceCheckItem(
+      name: name,
+      status: status,
+      delay: 12,
+      chains: const ['HK-01'],
+      checkedAt: 1700000000000,
+      coreEpoch: 1,
+      routeVersion: 1,
+    );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late CoreMocks mocks;
-  late List<ServiceSweep> sweeps;
+  setUpAll(() => registerFallbackValue(const ServiceCheckParams(timeout: 0)));
+
+  late _MockCore core;
+  late List<ServiceCheckParams> sweeps;
 
   setUp(() {
-    mocks = coreMocks();
+    core = _MockCore();
     sweeps = [];
-    stubCheckServices(mocks.api, (sweep) async {
-      sweeps.add(sweep);
-      return [for (final name in sweep.names) _item(name)];
+    when(() => core.serviceCheck(any())).thenAnswer((invocation) async {
+      final params =
+          invocation.positionalArguments.single as ServiceCheckParams;
+      sweeps.add(params);
+      return [for (final name in params.names) _item(name)];
     });
   });
 
@@ -52,7 +60,7 @@ void main() {
             live: synced,
           ),
         ),
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
       ],
     );
     addTearDown(scope.dispose);
@@ -81,7 +89,7 @@ void main() {
         ['youtube'],
         ['claude'],
       ]);
-      expect(sweeps.first.proxy, isEmpty);
+      expect(sweeps.first.proxyName, isEmpty);
       expect(sweeps.first.timeout, probeTimeoutDuration.inMilliseconds);
       final state = stateOf(scope);
       expect(state.entryOf(ServiceTarget.youtube).phase, ProbePhase.fresh);
@@ -92,11 +100,12 @@ void main() {
 
   test('shows each answer as it lands', () async {
     final scope = container();
-    final gates = <String, Completer<List<ServiceItem>>>{};
-    stubCheckServices(
-      mocks.api,
-      (sweep) => (gates[sweep.names.single] = Completer()).future,
-    );
+    final gates = <String, Completer<List<ServiceCheckItem>>>{};
+    when(() => core.serviceCheck(any())).thenAnswer((invocation) {
+      final params =
+          invocation.positionalArguments.single as ServiceCheckParams;
+      return (gates[params.names.single] = Completer()).future;
+    });
 
     notifierOf(scope).refresh(ServiceTarget.values);
     await pumpEventQueue();
@@ -114,9 +123,9 @@ void main() {
     'checks',
     (tester) async {
       final scope = container();
-      stubCheckServices(mocks.api, (sweep) {
-        sweeps.add(sweep);
-        return Completer<List<ServiceItem>>().future;
+      when(() => core.serviceCheck(any())).thenAnswer((invocation) {
+        sweeps.add(invocation.positionalArguments.single as ServiceCheckParams);
+        return Completer<List<ServiceCheckItem>>().future;
       });
       final notifier = notifierOf(scope);
       ServiceTarget.values.forEach(notifier.watch);
@@ -124,7 +133,7 @@ void main() {
       expect(sweeps, hasLength(ServiceTarget.values.length));
 
       scope.read(routeTrackerProvider.notifier).bumpHostEpoch();
-      await tester.pump(probeMoveSettleDuration);
+      await tester.pump(probeSettleDuration);
 
       expect(sweeps.skip(ServiceTarget.values.length).map((s) => s.names), [
         for (final target in ServiceTarget.values) [target.id],
@@ -139,7 +148,7 @@ void main() {
     notifierOf(scope).watch(ServiceTarget.bilibili);
     await pumpEventQueue();
 
-    expect(sweeps.single.proxy, directOutbound);
+    expect(sweeps.single.proxyName, directOutbound);
     expect(sweeps.single.names, ['bilibili']);
   });
 
@@ -149,14 +158,14 @@ void main() {
     notifierOf(scope).watch(ServiceTarget.bilibili);
     await pumpEventQueue();
 
-    verifyNeverCheckServices(mocks.api);
+    verifyNever(() => core.serviceCheck(any()));
     expect(stateOf(scope).isLoading(ServiceTarget.bilibili), isFalse);
   });
 
   test('marks a target loading while its check is in flight', () async {
     final scope = container();
-    final gate = Completer<List<ServiceItem>>();
-    stubCheckServices(mocks.api, (_) => gate.future);
+    final gate = Completer<List<ServiceCheckItem>>();
+    when(() => core.serviceCheck(any())).thenAnswer((_) => gate.future);
 
     notifierOf(scope).watch(ServiceTarget.youtube);
     await pumpEventQueue();
@@ -171,8 +180,8 @@ void main() {
     'will not queue a second check for a target already in flight',
     () async {
       final scope = container();
-      final gate = Completer<List<ServiceItem>>();
-      stubCheckServices(mocks.api, (_) => gate.future);
+      final gate = Completer<List<ServiceCheckItem>>();
+      when(() => core.serviceCheck(any())).thenAnswer((_) => gate.future);
       final notifier = notifierOf(scope);
 
       notifier.watch(ServiceTarget.youtube);
@@ -184,7 +193,7 @@ void main() {
       gate.complete([_item('youtube')]);
       await pumpEventQueue();
 
-      verifyCheckServices(mocks.api).called(1);
+      verify(() => core.serviceCheck(any())).called(1);
     },
   );
 
@@ -206,9 +215,11 @@ void main() {
   });
 
   void answerWith(String Function() status) {
-    stubCheckServices(mocks.api, (sweep) async {
-      sweeps.add(sweep);
-      return [_item(sweep.names.single, status: status())];
+    when(() => core.serviceCheck(any())).thenAnswer((invocation) async {
+      final params =
+          invocation.positionalArguments.single as ServiceCheckParams;
+      sweeps.add(params);
+      return [_item(params.names.single, status: status())];
     });
   }
 
@@ -302,8 +313,8 @@ void main() {
   testWidgets('a timeout landing while hidden arms no recheck timer', (
     tester,
   ) async {
-    final reply = Completer<List<ServiceItem>>();
-    stubCheckServices(mocks.api, (_) => reply.future);
+    final reply = Completer<List<ServiceCheckItem>>();
+    when(() => core.serviceCheck(any())).thenAnswer((_) => reply.future);
     final scope = container();
     final timers = trackTimers(
       const Duration(minutes: 1),
@@ -393,7 +404,7 @@ void main() {
 
     expect(stateOf(scope).valueOf(ServiceTarget.youtube), isNull);
     expect(stateOf(scope).isLoading(ServiceTarget.youtube), isTrue);
-    await tester.pump(probeMoveSettleDuration);
+    await tester.pump(probeSettleDuration);
     expect(sweeps, hasLength(2));
     expect(stateOf(scope).valueOf(ServiceTarget.youtube), isNotNull);
     await tester.pump(probeThrottleDuration);
@@ -403,22 +414,24 @@ void main() {
     tester,
   ) async {
     final scope = container();
-    final gate = Completer<List<ServiceItem>>();
+    final gate = Completer<List<ServiceCheckItem>>();
     var first = true;
-    stubCheckServices(mocks.api, (sweep) {
-      sweeps.add(sweep);
+    when(() => core.serviceCheck(any())).thenAnswer((invocation) {
+      final params =
+          invocation.positionalArguments.single as ServiceCheckParams;
+      sweeps.add(params);
       if (first) {
         first = false;
         return gate.future;
       }
-      return Future.value([for (final name in sweep.names) _item(name)]);
+      return Future.value([for (final name in params.names) _item(name)]);
     });
     notifierOf(scope).watch(ServiceTarget.youtube);
     await tester.pump();
 
     scope.read(routeTrackerProvider.notifier).bumpHostEpoch();
     gate.complete([_item('youtube')]);
-    await tester.pump(probeMoveSettleDuration);
+    await tester.pump(probeSettleDuration);
 
     expect(sweeps, hasLength(2));
     expect(

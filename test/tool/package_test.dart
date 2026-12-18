@@ -9,7 +9,6 @@ import 'package:test/test.dart';
 import '../../tool/package.dart' as package;
 import '../../tool/src/package/context.dart';
 import '../../tool/src/package/linux.dart';
-import '../../tool/src/package/macos.dart';
 import '../../tool/src/package/manifest.dart';
 import '../../tool/src/package/steps.dart';
 import '../../tool/src/package/tools.dart';
@@ -25,6 +24,7 @@ PackageContext _context(
     root: Directory.current.path,
     os: os,
     arch: arch,
+    line: ReleaseLine.rs,
     version: '0.9.4-pre.2',
     channel: 'pre',
     commit: '394f5bb82a524db3838aa441a8a348d038666ad7',
@@ -125,68 +125,31 @@ hooks:
     });
   });
 
-  test('Linux and Windows build only the host arch outside a dry run', () {
-    ReleaseArch arch(
-      List<ReleaseArch> requested, {
-      ReleaseOs os = ReleaseOs.linux,
-      ReleaseArch? host = ReleaseArch.arm64,
-      bool dryRun = false,
-    }) => package.desktopArch(requested, os: os, host: host, dryRun: dryRun);
-
-    expect(arch(const []), ReleaseArch.arm64);
+  test('a desktop build takes the host arch, another only as a dry run', () {
     expect(
-      arch(const [ReleaseArch.amd64], host: null, dryRun: true),
+      package.desktopArch(const [], host: ReleaseArch.arm64, dryRun: false),
+      ReleaseArch.arm64,
+    );
+    expect(
+      package.desktopArch(const [ReleaseArch.amd64], host: null, dryRun: true),
       ReleaseArch.amd64,
     );
-    for (final os in [ReleaseOs.linux, ReleaseOs.windows]) {
-      expect(
-        () => arch(const [ReleaseArch.amd64], os: os),
-        throwsA(isA<PackageError>()),
-      );
-    }
     expect(
-      () => arch(const [ReleaseArch.armv7], dryRun: true),
-      throwsA(isA<PackageError>()),
-    );
-  });
-
-  test('a Mac builds the bundle for either arch', () {
-    for (final (requested, slice) in [
-      (ReleaseArch.amd64, 'x86_64'),
-      (ReleaseArch.arm64, 'arm64'),
-    ]) {
-      final arch = package.desktopArch(
-        [requested],
-        os: ReleaseOs.macos,
+      () => package.desktopArch(
+        const [ReleaseArch.amd64],
         host: ReleaseArch.arm64,
         dryRun: false,
-      );
-      final steps = package.planBuild(
-        _context(ReleaseOs.macos, arch: arch),
-        env: 'pre',
-        androidArches: const [],
-        verbose: false,
-      );
-
-      expect(steps.whereType<Command>().single.environment, {
-        'FLUTTER_XCODE_ARCHS': slice,
-        'FLUTTER_MACOS_ARM64_ONLY': 'false',
-      });
-      expect(
-        steps.map((step) => step.describe()),
-        contains('# check that the app and its Core are $slice'),
-      );
-    }
-  });
-
-  test('refuses a macOS binary that is not exactly the packaged slice', () {
-    checkMacosSlice('FlClashCore', 'x86_64\n', 'x86_64');
-    for (final archs in ['arm64\n', 'x86_64 arm64\n']) {
-      expect(
-        () => checkMacosSlice('FlClashCore', archs, 'x86_64'),
-        throwsA(isA<PackageError>()),
-      );
-    }
+      ),
+      throwsA(isA<PackageError>()),
+    );
+    expect(
+      () => package.desktopArch(
+        const [ReleaseArch.armv7],
+        host: ReleaseArch.arm64,
+        dryRun: true,
+      ),
+      throwsA(isA<PackageError>()),
+    );
   });
 
   test('downloads the appimagetool build matching the host', () {
@@ -202,19 +165,10 @@ hooks:
     expect(appImageArch(_context(ReleaseOs.linux)), 'x86_64');
   });
 
-  test('packages only a tag the release workflow publishes', () {
-    for (final tag in ['v0.9.6', 'v0.9.6-pre.1', 'v0.9.6-pre.1+2']) {
-      expect(checkReleaseTag(tag), tag);
-    }
-    for (final tag in [
-      'v0.9.5-rs.1',
-      'v0.9.5-rs.1+2',
-      '0.9.6',
-      'v0.9.6+1',
-      'v0.9.6-beta',
-    ]) {
-      expect(() => checkReleaseTag(tag), throwsA(isA<PackageError>()));
-    }
+  test('the line follows the core build_config.yaml builds', () {
+    expect(releaseLineOf('concord_dir: concord\n'), ReleaseLine.rs);
+    expect(releaseLineOf('core_dir: core\n'), ReleaseLine.dev);
+    expect(() => releaseLineOf('x: 1\n'), throwsA(isA<PackageError>()));
   });
 
   test('plans every target under its release name', () {
@@ -317,7 +271,6 @@ hooks:
       r'$ORIGIN:$ORIGIN/x',
     );
     expect(sanitizeRpath(r'$ORIGIN'), r'$ORIGIN');
-    expect(sanitizeRpath(' .::\$ORIGIN/x\n'), r'$ORIGIN/x');
   });
 
   test(
@@ -362,7 +315,6 @@ hooks:
     expect(spec, contains('\nRelease: 2026111612%{?dist}\n'));
     expect(spec, contains('\nBuildArch: aarch64'));
     expect(spec, contains('\n%postun\nupdate-mime-database'));
-    expect(spec, contains('%attr(0644, root, root) %{_datadir}/pixmaps/'));
   });
 
   test('the deb postrm removes the launcher link even when it is gone', () {
@@ -394,26 +346,6 @@ hooks:
     );
   });
 
-  test('deb and rpm install the desktop entry under the application id', () {
-    final context = _context(ReleaseOs.linux);
-    final id = context.linuxApplicationId;
-
-    expect(
-      debFiles(
-        context,
-        context.makeConfig('deb'),
-      ).keys.where((path) => path.endsWith('.desktop')),
-      ['usr/share/applications/$id.desktop'],
-    );
-    final spec = rpmSpec(context, context.makeConfig('rpm'));
-    expect(
-      RegExp(
-        r'/applications/(\S+)\.desktop',
-      ).allMatches(spec).map((match) => match[1]),
-      [id, id],
-    );
-  });
-
   group('manifest', () {
     late Directory temp;
 
@@ -425,14 +357,15 @@ hooks:
       ReleaseOs os,
       ReleaseArch arch,
       String extension, {
-      String version = '0.9.4',
+      ReleaseLine line = ReleaseLine.rs,
     }) {
       Directory(directory).createSync(recursive: true);
       final context = PackageContext(
         root: Directory.current.path,
         os: os,
         arch: arch,
-        version: version,
+        line: line,
+        version: '0.9.4',
         channel: 'stable',
         commit: 'c' * 40,
         pubspecVersion: '0.9.4+1',
@@ -468,6 +401,7 @@ hooks:
           'name': 'FlClash-0.9.4-linux-amd64.deb',
           'sha256': entry.sha256,
           'size': entry.name.length,
+          'line': 'rs',
           'version': '0.9.4',
           'channel': 'stable',
           'os': 'linux',
@@ -524,26 +458,18 @@ hooks:
       );
     });
 
-    test('keeps one version per manifest', () async {
+    test('keeps one line and version per manifest', () async {
       final dir = p.join(temp.path, 'a');
-      final deb = await artifact(
-        dir,
-        ReleaseOs.linux,
-        ReleaseArch.amd64,
-        'deb',
-      );
-      final rpm = await artifact(
+      final rs = await artifact(dir, ReleaseOs.linux, ReleaseArch.amd64, 'deb');
+      final dev = await artifact(
         dir,
         ReleaseOs.linux,
         ReleaseArch.amd64,
         'rpm',
-        version: '0.9.5',
+        line: ReleaseLine.dev,
       );
 
-      expect(
-        () => writeManifest(dir, [deb, rpm]),
-        throwsA(isA<PackageError>()),
-      );
+      expect(() => writeManifest(dir, [rs, dev]), throwsA(isA<PackageError>()));
     });
   });
 }

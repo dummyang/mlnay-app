@@ -10,6 +10,26 @@ import 'fingerprint.dart';
 
 final _log = Logger('build_cache');
 
+class BuildExecution {
+  const BuildExecution({
+    required this.primaryOutput,
+    required this.rebuilt,
+    this.inputs = const [],
+    this.outputs = const [],
+  });
+
+  final String primaryOutput;
+  final bool rebuilt;
+  final List<String> inputs;
+  final List<String> outputs;
+}
+
+class BuildNotice {
+  void show({required String key, required String reason}) {
+    _log.warning('Rebuilding $key: $reason');
+  }
+}
+
 class BuildCache {
   BuildCache({required String rootDir})
     : rootDir = p.normalize(p.absolute(rootDir)),
@@ -20,72 +40,92 @@ class BuildCache {
         'v1',
       );
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 1;
   static final Map<String, _AsyncLock> _processLocks = {};
 
   final String rootDir;
   final String cacheDir;
 
-  /// Runs [action] while no other hook process or call holds [key].
-  Future<T> locked<T>(String key, Future<T> Function() action) {
+  Future<BuildExecution> run({
+    required String key,
+    required Future<Fingerprint> Function() fingerprint,
+    required String primaryOutput,
+    required Future<List<String>> Function() build,
+    required BuildNotice notice,
+  }) {
     Directory(cacheDir).createSync(recursive: true);
-    final safeKey = _safeKey(key);
+    final safeKey = key.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
     final processLock = _processLocks.putIfAbsent(
       p.join(cacheDir, safeKey),
       _AsyncLock.new,
     );
-    return processLock.synchronized(() async {
-      final lockFile = File(p.join(cacheDir, '$safeKey.lock'));
-      lockFile.createSync(recursive: true);
-      final lock = await lockFile.open(mode: FileMode.append);
-      try {
-        await lock.lock(FileLock.exclusive);
-        return await action();
-      } finally {
-        try {
-          await lock.unlock();
-        } on FileSystemException {
-          // Released with the file handle below.
-        }
-        await lock.close();
-      }
-    });
+    return processLock.synchronized(
+      () => _runWithFileLock(
+        key: key,
+        safeKey: safeKey,
+        fingerprint: fingerprint,
+        primaryOutput: primaryOutput,
+        build: build,
+        notice: notice,
+      ),
+    );
   }
 
-  /// Runs [build] unless the fingerprint and [primaryOutput] match the last
-  /// successful run, and returns the fingerprint's inputs. The caller holds
-  /// the target's [locked].
-  Future<List<String>> run({
+  Future<BuildExecution> _runWithFileLock({
     required String key,
+    required String safeKey,
     required Future<Fingerprint> Function() fingerprint,
     required String primaryOutput,
-    required Future<void> Function() build,
+    required Future<List<String>> Function() build,
+    required BuildNotice notice,
   }) async {
-    Directory(cacheDir).createSync(recursive: true);
-    final currentFingerprint = await fingerprint();
-    final recordFile = File(p.join(cacheDir, '${_safeKey(key)}.json'));
-    final missReason = _cacheMissReason(
-      recordFile: recordFile,
-      fingerprint: currentFingerprint.hash,
-      primaryOutput: primaryOutput,
-    );
-    if (missReason == null) {
-      _log.info('Cache hit: $key');
-      return currentFingerprint.inputs;
+    final lockFile = File(p.join(cacheDir, '$safeKey.lock'));
+    lockFile.createSync(recursive: true);
+    final lock = await lockFile.open(mode: FileMode.append);
+
+    try {
+      await lock.lock(FileLock.exclusive);
+      final currentFingerprint = await fingerprint();
+      final recordFile = File(p.join(cacheDir, '$safeKey.json'));
+      final missReason = _cacheMissReason(
+        recordFile: recordFile,
+        fingerprint: currentFingerprint.hash,
+        primaryOutput: primaryOutput,
+      );
+      if (missReason == null) {
+        _log.info('Cache hit: $key');
+        return BuildExecution(
+          primaryOutput: primaryOutput,
+          rebuilt: false,
+          inputs: currentFingerprint.inputs,
+          outputs: _recordedOutputs(recordFile),
+        );
+      }
+
+      notice.show(key: key, reason: missReason);
+      final outputs = <String>{primaryOutput, ...await build()}.toList()
+        ..sort();
+      final metadata = outputs.map(_outputMetadata).toList();
+      _writeRecord(
+        recordFile: recordFile,
+        fingerprint: currentFingerprint.hash,
+        outputs: metadata,
+      );
+      return BuildExecution(
+        primaryOutput: primaryOutput,
+        rebuilt: true,
+        inputs: currentFingerprint.inputs,
+        outputs: outputs,
+      );
+    } finally {
+      try {
+        await lock.unlock();
+      } on FileSystemException {
+        // Released with the file handle below.
+      }
+      await lock.close();
     }
-
-    _log.warning('Rebuilding $key: $missReason');
-    await build();
-    _writeRecord(
-      recordFile: recordFile,
-      fingerprint: currentFingerprint.hash,
-      output: _outputMetadata(primaryOutput),
-    );
-    return currentFingerprint.inputs;
   }
-
-  static String _safeKey(String key) =>
-      key.replaceAll(RegExp(r'[^A-Za-z0-9_.-]'), '_');
 
   String? _cacheMissReason({
     required File recordFile,
@@ -100,17 +140,38 @@ class BuildCache {
       if (record['schema'] != schemaVersion) return 'cache schema changed';
       if (record['fingerprint'] != fingerprint) return 'build inputs changed';
 
-      final output = record['output'];
-      if (output is! Map<String, dynamic>) return 'cached output is missing';
-      if (output['path'] != _storedPath(primaryOutput)) {
+      final rawOutputs = record['outputs'];
+      if (rawOutputs is! List || rawOutputs.isEmpty) {
+        return 'cached output list is missing';
+      }
+      final outputs = rawOutputs
+          .whereType<Map>()
+          .map((entry) => Map<String, dynamic>.from(entry))
+          .toList();
+      final primaryPath = _storedPath(primaryOutput);
+      if (!outputs.any((output) => output['path'] == primaryPath)) {
         return 'primary output is not cached';
       }
-      return _validateOutput(output);
+
+      for (final output in outputs) {
+        final reason = _validateOutput(output);
+        if (reason != null) return reason;
+      }
+      return null;
     } on FormatException {
       return 'invalid cache record';
     } on FileSystemException {
       return 'cache record is unreadable';
     }
+  }
+
+  List<String> _recordedOutputs(File recordFile) {
+    final record = jsonDecode(recordFile.readAsStringSync());
+    final outputs = (record as Map<String, dynamic>)['outputs'] as List;
+    return [
+      for (final output in outputs.whereType<Map>())
+        _resolvedPath(output['path'] as String),
+    ];
   }
 
   Map<String, Object> _outputMetadata(String outputPath) {
@@ -164,7 +225,7 @@ class BuildCache {
   void _writeRecord({
     required File recordFile,
     required String fingerprint,
-    required Map<String, Object> output,
+    required List<Map<String, Object>> outputs,
   }) {
     final temporaryFile = File(
       '${recordFile.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp',
@@ -173,7 +234,7 @@ class BuildCache {
       jsonEncode({
         'schema': schemaVersion,
         'fingerprint': fingerprint,
-        'output': output,
+        'outputs': outputs,
       }),
       flush: true,
     );

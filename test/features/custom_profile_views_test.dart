@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/common/indexing.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/models/models.dart' hide FileInfo;
@@ -25,8 +27,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
-import '../helpers/core_mocks.dart';
-import '../helpers/custom_profile_fakes.dart';
 import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
@@ -77,6 +77,22 @@ class _TestProxyGroups extends ProxyGroups {
   }
 }
 
+class _RecordingCustomProxies extends CustomProxies {
+  final List<CustomProxy> initial;
+  final saved = <CustomProxy>[];
+
+  _RecordingCustomProxies([this.initial = const []]);
+
+  @override
+  Stream<List<CustomProxy>> build() => Stream.value(initial);
+
+  @override
+  void put(CustomProxy proxy) {
+    saved.add(proxy);
+    value = [...value, proxy];
+  }
+}
+
 class _RecordingProxyDialers extends ProxyDialers {
   final calls = <(int, String?)>[];
 
@@ -85,6 +101,17 @@ class _RecordingProxyDialers extends ProxyDialers {
 
   @override
   void set(int proxyId, String? target) => calls.add((proxyId, target));
+}
+
+class _MockCore extends Mock implements CoreHandlerInterface {}
+
+class _RecordingClashProvidersAction extends ClashProvidersAction {
+  final applied = <Set<String>>[];
+
+  @override
+  Future<void> applyIfProxiesNamed(Set<String> names) async {
+    applied.add(names);
+  }
 }
 
 class _TestCustomData extends Notifier<CustomProfileData> {
@@ -788,11 +815,6 @@ void main() {
       await tester.pageBack();
       await tester.pumpAndSettle();
     }
-    for (final title in [l10n.testUrl, l10n.expectedStatus]) {
-      final input = tester.widget<EditableText>(fieldIn(title));
-      expect(input.autocorrect, isFalse, reason: title);
-      expect(input.enableIMEPersonalizedLearning, isFalse, reason: title);
-    }
     await tester.enterText(fieldIn(l10n.expectedStatus), '200');
     for (final title in titles) {
       await tester.enterText(fieldIn(title), '');
@@ -871,18 +893,18 @@ void main() {
 
   group('saving a group', () {
     late _TestProxyGroups proxyGroups;
-    late CoreMocks mocks;
+    late _MockCore core;
     late ProviderContainer container;
 
     Future<ProxyGroupProvider> openNewGroup(WidgetTester tester) async {
       _setViewport(tester);
       final profile = Profile.custom();
       proxyGroups = _TestProxyGroups(const []);
-      mocks = coreMocks();
+      core = _MockCore();
       registerFallbackValue(<String>[]);
       container = ProviderContainer(
         overrides: [
-          coreHandlerProvider.overrideWithValue(mocks.controller),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
           profilesProvider.overrideWith(() => TestProfiles([profile])),
           currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
           proxyGroupsProvider.overrideWith2((_) => proxyGroups),
@@ -947,9 +969,7 @@ void main() {
     ) async {
       final form = await openNewGroup(tester);
       final checked = Completer<Map<int, String>>();
-      when(
-        () => mocks.api.validateFilters(any()),
-      ).thenAnswer((_) => checked.future);
+      when(() => core.validateFilters(any())).thenAnswer((_) => checked.future);
       form.update(
         (state) => state.copyWith(
           name: 'Mine',
@@ -963,9 +983,7 @@ void main() {
       );
       await tester.pump();
       form.update((state) => state.copyWith(name: 'Later'));
-      when(
-        () => mocks.api.validateFilters(any()),
-      ).thenAnswer((_) async => const {});
+      when(() => core.validateFilters(any())).thenAnswer((_) async => const {});
       checked.complete(const {});
       await _expectClosesWithoutIssues(tester);
 
@@ -992,14 +1010,12 @@ void main() {
         url: 'https://www.gstatic.com/generate_204/a/very/long/url/path',
       ),
     ];
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<String>[]);
-    when(
-      () => mocks.api.validateFilters(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateFilters(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         profilesProvider.overrideWith(() => TestProfiles([profile])),
         currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
         proxyGroupsProvider.overrideWith2((_) => _TestProxyGroups(proxyGroups)),
@@ -1190,10 +1206,12 @@ void main() {
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
-        customProxiesProvider.overrideWith(() => RecordingCustomProxies(nodes)),
+        customProxiesProvider.overrideWith(
+          () => _RecordingCustomProxies(nodes),
+        ),
         customProxyCoreErrorsProvider.overrideWith((_) async => const {}),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1244,6 +1262,7 @@ void main() {
     expect(find.text('ss'), findsOneWidget);
     expect(find.text('vless'), findsOneWidget);
     expect(find.text('hk.example.com:8388'), findsNothing);
+    expect(find.byType(MetaChip), findsNothing);
     expect(find.byType(SliverPrismReorderableList), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1264,21 +1283,19 @@ void main() {
   ) async {
     _setViewport(tester);
     final validated = Completer<Map<int, String>>();
-    final proxies = RecordingCustomProxies();
-    final mocks = coreMocks();
+    final proxies = _RecordingCustomProxies();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) => validated.future);
+    when(() => core.validateProxies(any())).thenAnswer((_) => validated.future);
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1316,10 +1333,10 @@ void main() {
   testWidgets('a saved new proxy closes without flagging its own copy or an '
       'outdated core verdict', (tester) async {
     _setViewport(tester);
-    final proxies = RecordingCustomProxies();
-    final mocks = coreMocks();
+    final proxies = _RecordingCustomProxies();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(() => mocks.api.validateProxies(any())).thenAnswer((invocation) async {
+    when(() => core.validateProxies(any())).thenAnswer((invocation) async {
       await Future<void>.delayed(const Duration(milliseconds: 50));
       return {
         for (final (index, definition)
@@ -1329,13 +1346,13 @@ void main() {
     });
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1372,20 +1389,20 @@ void main() {
     tester,
   ) async {
     _setViewport(tester);
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
     when(
-      () => mocks.api.validateProxies(any()),
+      () => core.validateProxies(any()),
     ).thenAnswer((_) async => const {0: 'missing server'});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
-        customProxiesProvider.overrideWith(RecordingCustomProxies.new),
+        customProxiesProvider.overrideWith(_RecordingCustomProxies.new),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1429,21 +1446,21 @@ void main() {
     tester,
   ) async {
     _setViewport(tester);
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
     when(
-      () => mocks.api.validateProxies(any()),
+      () => core.validateProxies(any()),
     ).thenAnswer((_) async => throw Exception('core down'));
-    final proxies = RecordingCustomProxies();
+    final proxies = _RecordingCustomProxies();
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1487,23 +1504,21 @@ void main() {
     tester,
   ) async {
     _setViewport(tester);
-    final proxies = RecordingCustomProxies(const [
+    final proxies = _RecordingCustomProxies(const [
       CustomProxy(id: 1, definition: {'name': 'Mesh', 'type': 'easytier'}),
     ]);
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateProxies(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1530,7 +1545,7 @@ void main() {
     expect(row(l10n.server), findsNothing);
     expect(row(l10n.port), findsNothing);
     expect(
-      find.descendant(of: row(l10n.peers), matching: find.text(l10n.required)),
+      find.descendant(of: row(l10n.peers), matching: find.text(l10n.none)),
       findsOneWidget,
     );
 
@@ -1588,71 +1603,9 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('the type picker offers only the types the Core runs', (
-    tester,
-  ) async {
-    _setViewport(tester);
-    final proxies = RecordingCustomProxies(const [
-      CustomProxy(id: 1, definition: {'name': 'Home', 'type': 'ss'}),
-    ]);
-    final mocks = coreMocks();
-    registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
-    final container = ProviderContainer(
-      overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
-        customGroupNamesProvider.overrideWith(
-          (_) => Stream.value(const <String>{}),
-        ),
-        customProxiesProvider.overrideWith(() => proxies),
-        clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    globalState.container = container;
-    container
-        .read(viewSizeProvider.notifier)
-        .update((_) => const Size(500, 1000));
-    container
-        .read(coreCapabilitiesStateProvider.notifier)
-        .value = const CoreCapabilities(
-      implementation: 'concord',
-      version: '0.1.0',
-      proxyTypes: {'ss', 'vmess'},
-      transports: {'ws'},
-      ruleTypes: {'MATCH'},
-    );
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const TestApp(child: CustomProxiesView()),
-      ),
-    );
-    await tester.pump();
-    final l10n = currentAppLocalizations;
-    await tester.tap(find.text('Home'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FormRow, l10n.proxyType));
-    await tester.pumpAndSettle();
-
-    final sheet = find.byWidgetPredicate((widget) => widget is SelectionSheet);
-    Finder offered(String type) =>
-        find.descendant(of: sheet, matching: find.text(type));
-    expect(offered('vmess'), findsOneWidget);
-    expect(offered('ss'), findsOneWidget);
-    expect(offered('easytier'), findsNothing);
-
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
   testWidgets('an http proxy edits the headers it sends', (tester) async {
     _setViewport(tester);
-    final proxies = RecordingCustomProxies(const [
+    final proxies = _RecordingCustomProxies(const [
       CustomProxy(
         id: 1,
         definition: {
@@ -1664,20 +1617,18 @@ void main() {
         },
       ),
     ]);
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateProxies(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1768,7 +1719,7 @@ void main() {
 
   testWidgets('switching HTTPUpgrade on offers its fast open', (tester) async {
     _setViewport(tester);
-    final proxies = RecordingCustomProxies(const [
+    final proxies = _RecordingCustomProxies(const [
       CustomProxy(
         id: 1,
         definition: {
@@ -1782,20 +1733,18 @@ void main() {
         },
       ),
     ]);
-    final mocks = coreMocks();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateProxies(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(() => proxies),
         clashProvidersActionProvider.overrideWith(
-          RecordingClashProvidersAction.new,
+          _RecordingClashProvidersAction.new,
         ),
       ],
     );
@@ -1853,16 +1802,14 @@ void main() {
   testWidgets('an app-level proxy saves outside a profile and reapplies on '
       'leaving', (tester) async {
     _setViewport(tester);
-    final proxies = RecordingCustomProxies();
-    final action = RecordingClashProvidersAction();
-    final mocks = coreMocks();
+    final proxies = _RecordingCustomProxies();
+    final action = _RecordingClashProvidersAction();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateProxies(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
@@ -1905,20 +1852,18 @@ void main() {
   testWidgets('app-level proxies left as they were, or changed only in the '
       'options they list empty, do not reapply', (tester) async {
     _setViewport(tester);
-    final action = RecordingClashProvidersAction();
-    final mocks = coreMocks();
+    final action = _RecordingClashProvidersAction();
+    final core = _MockCore();
     registerFallbackValue(<Map<String, dynamic>>[]);
-    when(
-      () => mocks.api.validateProxies(any()),
-    ).thenAnswer((_) async => const {});
+    when(() => core.validateProxies(any())).thenAnswer((_) async => const {});
     final container = ProviderContainer(
       overrides: [
-        coreHandlerProvider.overrideWithValue(mocks.controller),
+        coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
         customGroupNamesProvider.overrideWith(
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(
-          () => RecordingCustomProxies(const [
+          () => _RecordingCustomProxies(const [
             CustomProxy(id: 1, definition: {'name': 'Home', 'type': 'ss'}),
           ]),
         ),
@@ -1962,7 +1907,7 @@ void main() {
           (_) => Stream.value(const <String>{}),
         ),
         customProxiesProvider.overrideWith(
-          () => RecordingCustomProxies(const [
+          () => _RecordingCustomProxies(const [
             CustomProxy(id: 10, definition: {'name': 'Home', 'type': 'ss'}),
             CustomProxy(id: 11, definition: {'name': 'Work', 'type': 'ss'}),
             CustomProxy(id: 12, definition: {'name': 'Spare', 'type': 'ss'}),

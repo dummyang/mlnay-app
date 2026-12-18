@@ -4,18 +4,15 @@ import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
-import com.follow.clash.common.RunId
-import com.follow.clash.service.models.VpnOptions
 import com.follow.clash.service.modules.ServiceModules
 
-class ProxyService : Service(), ManagedService, RunResources {
+class ProxyService : Service(), ManagedService {
     private val modules = ServiceModules(this)
-    private val runs = ManagedRuns(this)
     private val binder = LocalBinder()
 
     override fun onDestroy() {
         try {
-            runs.end()
+            cleanup()
         } finally {
             super.onDestroy()
         }
@@ -38,22 +35,22 @@ class ProxyService : Service(), ManagedService, RunResources {
 
     override fun onBind(intent: Intent): IBinder = binder
 
-    override fun start(run: RunId, options: VpnOptions, admitted: () -> Boolean) =
-        runs.start(run, options, admitted)
-
-    override fun holds(run: RunId): Boolean = runs.holds(run)
+    override fun start() {
+        try {
+            modules.start()
+        } catch (error: Exception) {
+            stop()
+            throw error
+        }
+    }
 
     override fun stop() {
         try {
-            runs.end()
+            cleanup()
         } finally {
             stopSelf()
         }
     }
 
-    override fun startModules() = modules.start()
-
-    override fun stopModules() = modules.stop()
-
-    override fun openTunnel(options: VpnOptions): Tunnel? = null
+    private fun cleanup() = modules.stop()
 }

@@ -11,7 +11,6 @@ import 'package:fl_clash/views/config/mitm_modules.dart';
 import 'package:fl_clash/views/config/network.dart';
 import 'package:fl_clash/views/config/providers.dart';
 import 'package:fl_clash/views/config/scripts.dart';
-import 'package:fl_clash/views/config/tailscale.dart';
 import 'package:fl_clash/views/profiles/custom/custom_proxies.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -85,28 +84,25 @@ class AdvancedConfigView extends ConsumerWidget {
         children: [
           generateSection(items: items),
           generateSection(
-            title: appLocalizations.meshNetworks,
-            items: const [TailscaleEntry()],
-          ),
-          generateSection(
             title: appLocalizations.customResources,
             items: customItems,
           ),
-          generateSection(
-            title: appLocalizations.mitm,
-            footer: isAndroid ? appLocalizations.mitmAndroidRootDesc : null,
-            last: true,
-            items: [
-              const MitmEnableItem(),
-              const MitmModulesItem(),
-              const MitmHostnameItem(),
-              ListItem.open(
-                title: Text(appLocalizations.options),
-                leading: const GlyphIcon(AppGlyphs.sliders),
-                widget: MitmOptionsView(isAndroid: isAndroid),
-              ),
-            ],
-          ),
+          if (rsFeature)
+            generateSection(
+              title: appLocalizations.mitm,
+              footer: isAndroid ? appLocalizations.mitmAndroidRootDesc : null,
+              last: true,
+              items: [
+                const MitmEnableItem(),
+                const MitmModulesItem(),
+                const MitmHostnameItem(),
+                ListItem.open(
+                  title: Text(appLocalizations.options),
+                  leading: const GlyphIcon(AppGlyphs.sliders),
+                  widget: MitmOptionsView(isAndroid: isAndroid),
+                ),
+              ],
+            ),
         ],
       ),
     );

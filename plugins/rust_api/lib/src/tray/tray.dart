@@ -24,9 +24,8 @@ final class TrayException implements Exception {
 abstract interface class TrayHost {
   Stream<TraySignal> signals();
 
-  /// Throws [TrayException] when the status item could not be shown; returns
-  /// why its icon image is missing when it was shown without one.
-  String? show(TrayContent content);
+  /// Throws [TrayException] when the status item could not be shown.
+  void show(TrayContent content);
 
   bool setTitle(String title);
 
@@ -42,9 +41,9 @@ final class _RustTrayHost implements TrayHost {
   Stream<TraySignal> signals() => traySignals();
 
   @override
-  String? show(TrayContent content) {
+  void show(TrayContent content) {
     try {
-      return showTray(content: content);
+      showTray(content: content);
     } on String catch (reason) {
       throw TrayException(reason);
     }
@@ -87,9 +86,7 @@ final class Tray {
 
   bool get isVisible => _isVisible;
 
-  /// Completes with why the icon image is missing from a tray shown without
-  /// one.
-  Future<String?> show(TraySpec spec) {
+  Future<void> show(TraySpec spec) {
     return _serialize(() => _show(spec));
   }
 
@@ -131,20 +128,19 @@ final class Tray {
     return completer.future;
   }
 
-  Future<String?> _show(TraySpec spec) async {
+  Future<void> _show(TraySpec spec) async {
     if (!capabilities.supported) {
-      return null;
+      return;
     }
     final encoded = TrayCodec.encode(spec);
     if (_isVisible && encoded.signature == _signature) {
       _itemsById = encoded.itemsById;
-      return null;
+      return;
     }
     _listen();
     final image = await _resolveImage(spec.icon);
-    final String? imageMissing;
     try {
-      imageMissing = _host.show(
+      _host.show(
         TrayContent(
           id: _stableId,
           image: image,
@@ -160,7 +156,6 @@ final class Tray {
     _itemsById = encoded.itemsById;
     _signature = encoded.signature;
     _isVisible = true;
-    return imageMissing;
   }
 
   void _setTitle(String title) {

@@ -10,13 +10,11 @@ import 'transport.dart';
 abstract interface class DesktopCoreLifecycleController {
   Stream<DesktopCoreFailure> get crashEvents;
 
-  int get revision;
-
-  DesktopCoreSession? get session;
-
   Future<CoreLifecycleResult> start();
 
   Future<CoreLifecycleResult> restart();
+
+  Future<CoreLifecycleResult> stop();
 
   Future<CoreLifecycleResult> close();
 }
@@ -33,8 +31,7 @@ final class _Intent {
   const _Intent(this.revision, this.goal, {this.fresh = false});
 
   bool keeps(_Live core) {
-    return goal == _Goal.running &&
-        (!fresh || core.session.launchEpoch >= revision);
+    return goal == _Goal.running && (!fresh || core.epoch >= revision);
   }
 }
 
@@ -57,7 +54,10 @@ final class _Absent extends _Core {
 final class _Live extends _Core {
   final DesktopCoreSession session;
 
-  const _Live(this.session);
+  /// The newest revision issued before its launcher was chosen.
+  final int epoch;
+
+  const _Live(this.session, this.epoch);
 }
 
 /// A process still to be stopped: one being stopped now, lost to a crash, or
@@ -75,30 +75,25 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
   final String Function() sessionIdFactory;
   final bool verifyPeerPid;
 
-  /// Completes once the Core answers hello; a start commits only after it.
-  final Future<void> Function() greet;
-
-  final Object? Function() helperDemand;
-
+  final StreamController<DesktopCoreState> _states =
+      StreamController<DesktopCoreState>.broadcast();
   final StreamController<DesktopCoreFailure> _crashes =
       StreamController<DesktopCoreFailure>.broadcast();
   final List<_Command> _commands = [];
   late final StreamSubscription<DesktopTransportEvent> _transportEvents;
 
+  DesktopCoreState _state = const DesktopCoreIdle();
   _Core _core = const _Absent();
   _Intent _desired = const _Intent(0, _Goal.stopped);
   Completer<void> _desiredChanged = Completer<void>();
   Future<CoreLifecycleResult>? _closing;
   int _revision = 0;
   bool _working = false;
-  bool _shutDownDone = false;
   bool _crashCleanupDue = false;
 
   DesktopCoreLifecycle({
     required this.transport,
     required this.launcherResolver,
-    required this.greet,
-    required this.helperDemand,
     this.timeouts = const DesktopCoreTimeouts(),
     this.sessionIdFactory = createCoreSessionId,
     this.verifyPeerPid = false,
@@ -106,23 +101,21 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
     _transportEvents = transport.events.listen(_handleTransportEvent);
   }
 
+  DesktopCoreState get state => _state;
+
+  Stream<DesktopCoreState> get states => _states.stream;
+
   @override
   Stream<DesktopCoreFailure> get crashEvents => _crashes.stream;
-
-  @override
-  int get revision => _revision;
-
-  @override
-  DesktopCoreSession? get session => switch (_core) {
-    _Live(:final session) => session,
-    _ => null,
-  };
 
   @override
   Future<CoreLifecycleResult> start() => _submit(_Goal.running);
 
   @override
   Future<CoreLifecycleResult> restart() => _submit(_Goal.running, fresh: true);
+
+  @override
+  Future<CoreLifecycleResult> stop() => _submit(_Goal.stopped);
 
   @override
   Future<CoreLifecycleResult> close() => _closing ??= _submit(_Goal.closed);
@@ -177,10 +170,6 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
   }
 
   Future<void> _pursue(_Intent intent) async {
-    // Read before reconciling, which clears the Core it tears down.
-    final phase = _core is _Absent
-        ? DesktopCorePhase.idle
-        : DesktopCorePhase.stopping;
     try {
       await _reconcile(intent);
       final latest = _desired;
@@ -192,12 +181,15 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
           ? error
           : _failure(
               code: 'lifecycle_error',
-              phase: phase,
+              phase: _state.phase,
               revision: intent.revision,
               cause: error,
               stackTrace: stackTrace,
             );
       final superseded = _desired.revision != intent.revision;
+      if (!superseded) {
+        _publish(DesktopCoreFailed(failure));
+      }
       // Commands a close superseded wait for the close and settle with it.
       if (!superseded || !_closingDown) {
         _failCommands(intent.revision, failure);
@@ -210,6 +202,9 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       case final _Live core when intent.keeps(core):
         return;
       case _Live(:final session):
+        _publish(
+          DesktopCoreStopping(revision: intent.revision, session: session),
+        );
         _core = _Leftover(session.lease);
         await _release(session.lease, intent.revision);
       case _Leftover(:final lease):
@@ -218,7 +213,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
         break;
     }
     if (intent.goal == _Goal.closed) {
-      await _shutDown();
+      await _shutDown(intent.revision);
     } else if (intent.goal == _Goal.running && _wantsCore) {
       await _start(intent.revision);
     }
@@ -231,20 +226,15 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
         _ => false,
       },
       _Goal.stopped => _core is _Absent,
-      _Goal.closed => _shutDownDone,
+      _Goal.closed => _state is DesktopCoreClosed,
     };
   }
 
   Future<void> _start(int revision) async {
     final sessionId = sessionIdFactory();
+    _publish(DesktopCoreStarting(revision: revision, sessionId: sessionId));
     CoreProcessLease? lease;
     try {
-      final launchEpoch = _revision;
-      final demand = helperDemand();
-      final launcher = await launcherResolver.resolve(helperDemand: demand);
-      if (!_wantsCore) {
-        return;
-      }
       if (transport.connection != null ||
           transport.state == DesktopTransportState.starting) {
         await transport.reset();
@@ -255,15 +245,27 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       if (listening == null) {
         return;
       }
-      transport.expectSession(sessionId);
+      final launchEpoch = _revision;
+      final launcher = await launcherResolver.resolve();
+      if (!_wantsCore) {
+        return;
+      }
       lease = await launcher.start(
         sessionId: sessionId,
         address: transport.address,
       );
+      if (lease.sessionId != sessionId) {
+        throw _failure(
+          code: 'session_mismatch',
+          phase: DesktopCorePhase.starting,
+          revision: revision,
+          lease: lease,
+        );
+      }
       final connection = await _whileWanted(
         transport.waitUntilConnected(timeouts.connection),
       );
-      if (connection == null) {
+      if (connection == null || !_wantsCore) {
         return;
       }
       if (verifyPeerPid && connection.pid != lease.pid) {
@@ -278,32 +280,14 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
           ),
         );
       }
-      if (await _whileWanted(greet().then((_) => true)) == null) {
-        return;
-      }
-      final candidate = _Live(
-        DesktopCoreSession(
-          sessionId: sessionId,
-          lease: lease,
-          connectionGeneration: connection.generation,
-          launchEpoch: launchEpoch,
-          helperDemand: demand,
-        ),
+      final session = DesktopCoreSession(
+        sessionId: sessionId,
+        lease: lease,
+        connectionGeneration: connection.generation,
       );
-      if (!_desired.keeps(candidate)) {
-        return;
-      }
-      if (transport.connection?.generation != connection.generation) {
-        throw _failure(
-          code: 'unexpected_disconnect',
-          phase: DesktopCorePhase.starting,
-          revision: revision,
-          lease: lease,
-          connectionGeneration: connection.generation,
-        );
-      }
       lease = null;
-      _core = candidate;
+      _core = _Live(session, launchEpoch);
+      _publish(DesktopCoreRunning(session));
     } on DesktopCoreFailure {
       rethrow;
     } catch (error, stackTrace) {
@@ -316,24 +300,8 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       );
     } finally {
       if (lease != null) {
-        await _releaseUncommitted(lease, revision);
+        await _release(lease, revision);
       }
-    }
-  }
-
-  Future<void> _releaseUncommitted(CoreProcessLease lease, int revision) async {
-    try {
-      await _release(lease, revision);
-    } on DesktopCoreFailure {
-      rethrow;
-    } catch (error, stackTrace) {
-      throw _failure(
-        code: 'lifecycle_error',
-        phase: DesktopCorePhase.starting,
-        revision: revision,
-        cause: error,
-        stackTrace: stackTrace,
-      );
     }
   }
 
@@ -356,7 +324,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
   /// the leftover Core, unless the application is exiting anyway.
   Future<void> _release(CoreProcessLease lease, int revision) async {
     try {
-      final result = await _stopLease(lease);
+      final result = await lease.stop(timeouts.disconnection);
       if (!result.exitConfirmed) {
         throw _failure(
           code: 'process_exit_unconfirmed',
@@ -367,11 +335,6 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       }
     } catch (error, stackTrace) {
       if (_closingDown) {
-        commonPrint.log(
-          'Core ${lease.pid} (${lease.owner.name}) left running at exit: '
-          '${compactError(error)}',
-          logLevel: LogLevel.warning,
-        );
         _core = const _Absent();
         return;
       }
@@ -392,30 +355,6 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
     await _dropStalePeer();
   }
 
-  Future<CoreProcessStopResult> _stopLease(CoreProcessLease lease) async {
-    CoreProcessStopResult? result;
-    Object? error;
-    StackTrace? stackTrace;
-    try {
-      result = await lease.stop(
-        _closingDown ? timeouts.closing : timeouts.disconnection,
-      );
-    } catch (caught, caughtTrace) {
-      error = caught;
-      stackTrace = caughtTrace;
-    }
-    if (result != null && result.exitConfirmed) {
-      return result;
-    }
-    if (!_closingDown) {
-      if (error != null) {
-        Error.throwWithStackTrace(error, stackTrace!);
-      }
-      return result!;
-    }
-    return lease.stop(timeouts.kill, force: true);
-  }
-
   /// With no Core owned, a peer the transport still holds is a dead one whose
   /// disconnect has not arrived. It usually comes with the exit, so the event
   /// loop gets one turn to deliver it before the listener is rebuilt.
@@ -431,15 +370,22 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
     }
   }
 
-  Future<void> _shutDown() async {
+  Future<void> _shutDown(int revision) async {
     await _transportEvents.cancel();
     await transport.close();
-    _shutDownDone = true;
+    _publish(DesktopCoreClosed(revision));
+    await _states.close();
     await _crashes.close();
   }
 
   void _settle(_Intent settled) {
-    final session = this.session;
+    if (settled.goal == _Goal.stopped) {
+      _publish(const DesktopCoreIdle());
+    }
+    final session = switch (_core) {
+      _Live(:final session) => session,
+      _ => null,
+    };
     for (final _Command(:intent, :completer) in _take(settled.revision)) {
       completer.complete(
         CoreLifecycleResult(
@@ -507,6 +453,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       cause: cause,
       stackTrace: stackTrace,
     );
+    _publish(DesktopCoreFailed(failure));
     _crashes.add(failure);
     _crashCleanupDue = true;
     _wake();
@@ -546,5 +493,10 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       cause: cause,
       stackTrace: stackTrace,
     );
+  }
+
+  void _publish(DesktopCoreState state) {
+    _state = state;
+    _states.add(state);
   }
 }

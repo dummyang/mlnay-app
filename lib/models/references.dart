@@ -32,7 +32,9 @@ const _proxyHostSchemes = {'ts', 'tailscale', 'et', 'easytier'};
   return (start, end < 0 ? head.length : end);
 }
 
-/// mihomo decodes before splitting. The last bare part names the dialer.
+/// Mirrors mihomo's parseNameServer, which decodes the fragment before it
+/// splits it: the last part without `=` names the proxy a server dials
+/// through, and a ts or et server's host is a proxy.
 List<String> dnsServerProxies(String server) {
   final hash = server.indexOf('#');
   final head = hash < 0 ? server : server.substring(0, hash);
@@ -141,7 +143,7 @@ String _renamedRuleSetsIn(
 }
 
 final _nestedRuleSet = RegExp(
-  r'(\(\s*RULE-SET\s*,\s*)((?:[^,()]|\([^,()]*\))+?)(\s*[,)])',
+  r'(\(\s*RULE-SET\s*,\s*)([^,()]+?)(\s*[,)])',
   caseSensitive: false,
 );
 
@@ -276,7 +278,6 @@ extension ProfileOverridesReferences on ProfileOverrides {
         nameserverPolicy: policy(dns.nameserverPolicy),
         proxyServerNameserverPolicy: policy(dns.proxyServerNameserverPolicy),
       ),
-      tailscaleDialerProxy: names[tailscaleDialerProxy] ?? tailscaleDialerProxy,
       ntp: ntp.copyWith(dialerProxy: names[ntp.dialerProxy] ?? ntp.dialerProxy),
     );
   }
@@ -352,5 +353,4 @@ Set<String> proxyNamesInUse(
   ...dialerTargets,
   ...overrides.dnsProxies,
   ?overrides.ntpProxy,
-  ?overrides.tailscaleDialerProxy,
 });

@@ -3,7 +3,6 @@ library;
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/clash_config.dart';
-import 'package:fl_clash/models/config.dart' show tailscaleOutbound;
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -35,7 +34,6 @@ class RuleItem extends StatelessWidget {
   final void Function()? onSelected;
   final void Function(Rule rule)? onEdit;
   final String? Function(Rule rule)? invalidMessageOf;
-  final List<String> meshOutbounds;
 
   const RuleItem({
     super.key,
@@ -44,7 +42,6 @@ class RuleItem extends StatelessWidget {
     this.onSelected,
     this.onEdit,
     this.invalidMessageOf,
-    required this.meshOutbounds,
     this.isEditing = false,
   });
 
@@ -65,8 +62,6 @@ class RuleItem extends StatelessWidget {
         'DIRECT' || 'COMPATIBLE' => context.colorScheme.success,
         'REJECT' || 'REJECT-DROP' => context.colorScheme.warning,
         'PASS' || 'PASS-RULE' || 'GLOBAL' => context.colorScheme.tertiary,
-        _ when meshOutbounds.contains(rule.ruleTarget) =>
-          context.colorScheme.tertiary,
         _ => null,
       };
       if (color != null) {
@@ -271,14 +266,8 @@ class RuleForm extends StatefulWidget {
 
   /// The custom exits other added rules already go to.
   final Iterable<String> exits;
-  final List<String> meshOutbounds;
 
-  const RuleForm({
-    super.key,
-    this.rule,
-    this.exits = const [],
-    this.meshOutbounds = const [],
-  });
+  const RuleForm({super.key, this.rule, this.exits = const []});
 
   @override
   State<RuleForm> createState() => _RuleFormState();
@@ -404,12 +393,7 @@ class _RuleFormState extends State<RuleForm> {
     final appLocalizations = context.appLocalizations;
     final issue = _attempted ? _issue() : null;
     final basic = [
-      for (final name in {
-        ...RuleTarget.ruleTargetNames,
-        ...widget.meshOutbounds,
-        if (!_target.exit && _target.name == tailscaleOutbound) _target.name,
-      })
-        (name: name, exit: false),
+      for (final name in RuleTarget.ruleTargetNames) (name: name, exit: false),
     ];
     final exits = [
       for (final name in {

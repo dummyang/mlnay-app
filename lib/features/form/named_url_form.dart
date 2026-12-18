@@ -9,27 +9,7 @@ import 'batch_section.dart';
 import 'form_page.dart';
 import 'form_row.dart';
 
-sealed class UrlSubmission {
-  const UrlSubmission();
-}
-
-final class NamedUrl extends UrlSubmission {
-  final String label;
-  final String url;
-  final String ageSecretKey;
-
-  const NamedUrl({
-    required this.label,
-    required this.url,
-    required this.ageSecretKey,
-  });
-}
-
-final class UrlBatch extends UrlSubmission {
-  final List<String> urls;
-
-  const UrlBatch(this.urls);
-}
+typedef NamedUrl = ({String label, String url, String ageSecretKey});
 
 Future<NamedUrl?> showNamedUrlForm(
   BuildContext context, {
@@ -38,8 +18,8 @@ Future<NamedUrl?> showNamedUrlForm(
   String url = '',
   FormFieldValidator<String>? labelValidator,
   FormFieldValidator<String>? urlValidator,
-}) {
-  return showFormSheet<NamedUrl>(
+}) async {
+  final res = await showFormSheet<List<NamedUrl>>(
     context: context,
     builder: (_) => NamedUrlForm(
       title: title,
@@ -49,10 +29,11 @@ Future<NamedUrl?> showNamedUrlForm(
       urlValidator: urlValidator,
     ),
   );
+  return res?.single;
 }
 
 /// A batch skips the urls in [existingUrls].
-Future<UrlSubmission?> showNamedUrlsForm(
+Future<List<NamedUrl>?> showNamedUrlsForm(
   BuildContext context, {
   required String title,
   String? urlLabel,
@@ -62,7 +43,7 @@ Future<UrlSubmission?> showNamedUrlsForm(
   Set<String> existingUrls = const {},
   bool withAgeSecretKey = false,
 }) {
-  return showFormSheet<UrlSubmission>(
+  return showFormSheet<List<NamedUrl>>(
     context: context,
     builder: (_) => NamedUrlForm(
       title: title,
@@ -80,6 +61,7 @@ Future<UrlSubmission?> showNamedUrlsForm(
 enum _NamedUrlField { label, url }
 
 /// The url below the name holds the focus, as the one field that must be filled.
+/// Pops a list so a single url and a batch return through the same path.
 class NamedUrlForm extends StatefulWidget {
   final String title;
   final String label;
@@ -225,7 +207,10 @@ class _NamedUrlFormState extends State<NamedUrlForm> {
         });
         return;
       }
-      Navigator.of(context).pop(UrlBatch(parsed.entries));
+      Navigator.of(context).pop<List<NamedUrl>>([
+        for (final url in parsed.entries)
+          (label: '', url: url, ageSecretKey: ''),
+      ]);
       return;
     }
     if (_issue() != null) {
@@ -234,13 +219,13 @@ class _NamedUrlFormState extends State<NamedUrlForm> {
       });
       return;
     }
-    Navigator.of(context).pop(
-      NamedUrl(
+    Navigator.of(context).pop<List<NamedUrl>>([
+      (
         label: _labelController.text.trim(),
         url: _urlController.text.trim(),
         ageSecretKey: _ageSecretKeyController.text.trim(),
       ),
-    );
+    ]);
   }
 
   @override
@@ -313,7 +298,6 @@ class _NamedUrlFormState extends State<NamedUrlForm> {
                 ? TextInputAction.next
                 : TextInputAction.done,
             autocorrect: false,
-            enableIMEPersonalizedLearning: false,
             inputFormatters: TextInputLimits.limit(TextInputLimits.url),
             onChanged: _handleChanged,
             onFieldSubmitted: (_) {
