@@ -87,7 +87,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
   @override
   void initState() {
     super.initState();
-    _restore();
+    unawaited(_restore());
   }
 
   @override
@@ -159,7 +159,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
 
   void _say(String text, {bool big = false}) {
     setState(() => _messages.add(_Msg(_nextId++, text, big: big)));
-    _persist();
+    unawaited(_persist());
     _scrollToBottom();
   }
 
@@ -179,7 +179,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
 
   void _accept(String userText) {
     setState(() => _messages.add(_Msg(_nextId++, userText, fromUser: true)));
-    _persist();
+    unawaited(_persist());
     _scrollToBottom();
   }
 
@@ -216,7 +216,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
         _step = _Step.email;
         _say('有人帮你点火了，临时通道已接通。建好你自己的之后记得删掉它。');
         _say('请输入你现在能用的邮箱地址，我陪你注册 Cloudflare 账号。');
-        _persist();
+        unawaited(_persist());
       case _Step.email:
         final emailOk = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(text);
         if (!emailOk) {
@@ -228,7 +228,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
         _step = _Step.register;
         _say('好。接下来我会打开浏览器带你去 Cloudflare 注册，邮箱就填刚才这个。');
         _say('Cloudflare 会往你邮箱发验证链接，点一下就好；注册完切回这里，回复「注册好了」。');
-        _persist();
+        unawaited(_persist());
       case _Step.register:
         if (text != '注册好了') {
           _reject(text, '还没注册好吗？慢慢来，好了就回复「注册好了」。');
@@ -239,7 +239,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
         _say('账号有了。下一步是授权：我会打开一个权限已经填好的页面，');
         _say('你只需点「继续」→「创建令牌」，把生成的令牌复制回来粘贴给我。');
         _say('令牌只存在你手机里，我不会把它发给任何人。');
-        _persist();
+        unawaited(_persist());
       case _Step.token:
         final tokenOk =
             text.length >= 30 && RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(text);
@@ -257,7 +257,7 @@ class _MlnayChatPageState extends State<MlnayChatPage> {
         _busy = false;
         _step = _Step.done;
         _say('部署完成。以后打开 App，只剩一个按钮。');
-        _persist();
+        unawaited(_persist());
         setState(() => _showChat = false);
       case _Step.ignitionWait:
       case _Step.deploying:
