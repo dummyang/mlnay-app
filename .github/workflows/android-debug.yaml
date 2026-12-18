@@ -55,6 +55,12 @@ jobs:
           flutter --version
           flutter pub get
 
+      - name: Analyze chat page
+        run: |
+          flutter analyze --no-fatal-infos > /tmp/analyze.txt 2>&1 || true
+          grep -E "error|warning" /tmp/analyze.txt | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          tail -5 /tmp/analyze.txt
+
       - name: Fetch CA certificates
         shell: bash
         env:
